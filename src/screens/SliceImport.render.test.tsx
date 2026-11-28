@@ -2170,6 +2170,10 @@ describe('equipment and hardware (CG, 27 Oct)', () => {
 
 describe('a failed piece and the later print that replaced it (CG, 27 Nov)', () => {
   it('asks on failing whether a later print of the piece was the replacement, links the two, and undoes', async () => {
+    // jsdom has <dialog> without showModal/close (see Jobs.guide.render.test).
+    const proto = window.HTMLDialogElement.prototype
+    proto.showModal ??= function (this: HTMLDialogElement) { this.open = true }
+    proto.close ??= function (this: HTMLDialogElement) { this.open = false }
     const { ctx, jobId, data } = await seedShop()
     const { importPlateFile, recordConnectPrint } = await import('../lib/plateSync')
     const plate = async (name: string, text: string) => {
@@ -2188,12 +2192,28 @@ describe('a failed piece and the later print that replaced it (CG, 27 Nov)', () 
     const onPlate = async (id: string) => within(await screen.findByTestId(`plate-${id}`))
     const capState = () => currentDb.sqlite.prepare("select copy_states from job_parts where label = 'Cap'").get()
 
-    // Fail Cap on Oct 30: it asks, and will not send until answered.
-    await user.click(within((await onPlate(first)).getByTestId('piece-cap')).getByRole('button', { name: /^✕ fail$/i }))
+    // Fail Cap on Oct 30: the question pops up first, over the page.
+    const failCap = async () => user.click(within((await onPlate(first)).getByTestId('piece-cap')).getByRole('button', { name: /^✕ fail$/i }))
+    await failCap()
+    let ask = await screen.findByRole('dialog', { name: /was this piece printed again/i })
+    expect(within(ask).getByText(/2026-11-09/)).toBeTruthy()
+    // Cancel leaves the piece alone: no form, nothing written.
+    await user.click(within(ask).getByRole('button', { name: /cancel — don't fail it/i }))
+    expect(screen.queryByRole('dialog', { name: /was this piece printed again/i })).toBeNull()
+    expect((await onPlate(first)).queryByLabelText(/what went wrong with cap/i)).toBeNull()
+    expect(capState()).toEqual({ copy_states: '["printed"]' })
+    // Escape is Cancel too.
+    await failCap()
+    ask = await screen.findByRole('dialog', { name: /was this piece printed again/i })
+    fireEvent(ask, new Event('cancel', { cancelable: true }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /was this piece printed again/i })).toBeNull())
+
+    await failCap()
+    ask = await screen.findByRole('dialog', { name: /was this piece printed again/i })
+    await user.click(within(ask).getByRole('button', { name: /yes — this print replaced it/i }))
     const p1 = await onPlate(first)
+    expect(p1.getByTestId('replacement-answer').textContent).toMatch(/Replaced by the 2026-11-09/)
     await user.type(p1.getByLabelText(/what went wrong with cap/i), 'Warped corner')
-    expect((p1.getByRole('button', { name: /send it back/i }) as HTMLButtonElement).disabled).toBe(true)
-    await user.click(p1.getByRole('button', { name: /yes — the 2026-11-09/i }))
     await user.click(p1.getByRole('button', { name: /fail it — replaced/i }))
     await waitFor(() => expect(capState()).toEqual({ copy_states: '["printed"]' }))
 

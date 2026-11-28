@@ -50,12 +50,17 @@ export function Gallery({ pictures, start = 0, onClose }: { pictures: Picture[];
   const many = pictures.length > 1
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      // Escape closes the picture only -- not a dialog it was opened from.
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        onClose()
+      }
       else if (many && e.key === 'ArrowRight') setI((x) => (x + 1) % pictures.length)
       else if (many && e.key === 'ArrowLeft') setI((x) => (x - 1 + pictures.length) % pictures.length)
     }
-    window.addEventListener('keydown', k)
-    return () => window.removeEventListener('keydown', k)
+    window.addEventListener('keydown', k, true)
+    return () => window.removeEventListener('keydown', k, true)
   }, [onClose, many, pictures.length])
   const p = pictures[i]
   if (!p) return null

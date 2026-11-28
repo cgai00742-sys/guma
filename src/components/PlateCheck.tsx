@@ -14,13 +14,14 @@
  * the copies back to be printed again with the reason, exactly as failing
  * on the parts list always has.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { setCopyStates } from '../lib/data'
 import type { JobKind, JobPhase, PartRow, PartStatus, PrintRunRow, ShopContext, SliceImportRow, SliceSectionRow } from '../lib/data.types'
 import { allowedStatuses, reprintNote } from '../lib/parts'
 import { statesOf } from '../lib/copies'
 import { importFixedFile } from '../lib/fixedFile'
 import { SLICE_ACCEPT } from '../lib/sliceImport'
+import { PlatePictures, useRunPhotoRefs } from './PrintPhotos'
 
 /** "Gu'ut lucha (Instance 3)", "Gu'ut lucha.stl" -> "Gu'ut lucha". */
 export function pieceName(label: string): string {
@@ -145,6 +146,98 @@ export function replacementCandidates(c: Pick<Copy, 'part' | 'runId'>, runs: Pri
     .sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''))
 }
 
+/**
+ * The question, on top of everything (CG, 27 Nov: "more of a pop style
+ * notification so that the user doesn't bypass it by accident"). Opens
+ * when a piece is failed and a later print of it exists; the page is
+ * blocked until it is answered. Each later print shows its plate and the
+ * camera's photo, so the answer can be checked rather than guessed.
+ * Escape or Cancel leaves the piece as it was.
+ */
+function ReplacementDialog({
+  ctx,
+  jobId,
+  piece,
+  failedOn,
+  candidates,
+  slices,
+  describe,
+  onAnswer,
+  onCancel,
+}: {
+  ctx: ShopContext
+  jobId: string
+  piece: string
+  failedOn: string | null
+  candidates: PrintRunRow[]
+  slices: SliceImportRow[]
+  describe: (runId: string) => string | null
+  onAnswer: (runId: string | null) => void
+  onCancel: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const refs = useRunPhotoRefs(ctx, jobId, candidates.map((c) => c.id).join(','))
+  useEffect(() => {
+    const d = ref.current
+    if (d && !d.open) d.showModal?.()
+    return () => d?.close?.()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="replacement-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        onCancel()
+      }}
+      style={{ width: 'min(760px, 95vw)' }}
+    >
+      <div className="dlg-head">
+        <h3 id="replacement-title">Was this piece printed again?</h3>
+      </div>
+      <div className="dlg-body">
+        <p style={{ marginTop: 0 }}>
+          You're failing <b>{piece}</b>
+          {failedOn ? <> from the {describe(failedOn) ?? 'earlier'} print</> : null}. The same part came off a later print
+          {candidates.length > 1 ? 's' : ''} that nothing has been counted against. If one of them is its replacement, say which —
+          that print then counts as this piece, to check on its own plate.
+        </p>
+        <div style={{ display: 'grid', gap: 10 }}>
+          {candidates.map((c) => {
+            const sl = slices.find((s) => s.id === c.sliceImportId)
+            const when = describe(c.id) ?? 'later'
+            return (
+              <div key={c.id} className="pane" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }} data-testid={`replacement-${c.id}`}>
+                <PlatePictures
+                  ctx={ctx}
+                  preview={sl?.thumbnail ?? null}
+                  fileName={sl?.fileName ?? ''}
+                  shots={refs[c.id] ? [{ runId: c.id, inboxId: refs[c.id], date: c.startedAt?.slice(0, 10) ?? null, outcome: c.outcome }] : []}
+                />
+                <div style={{ flex: 1, minWidth: 200 }}>
+                  <div style={{ fontWeight: 600 }}>{when}</div>
+                  {sl && <div className="pmeta" style={{ wordBreak: 'break-word' }}>{sl.fileName}</div>}
+                </div>
+                <button type="button" className="btn sm" style={PASS} onClick={() => onAnswer(c.id)}>
+                  Yes — this print replaced it
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+      <div className="dlg-foot" style={{ justifyContent: 'space-between' }}>
+        <button type="button" className="btn sm ghost" onClick={onCancel}>
+          Cancel — don't fail it
+        </button>
+        <button type="button" className="btn sm" onClick={() => onAnswer(null)}>
+          No — it still needs reprinting
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 const REASONS = ['Warping', 'Layer shift', 'Adhesion', 'Stringing', 'Surface finish', 'Wrong size', 'Broke in finishing']
 
 const PASS = { background: 'var(--ok)', color: '#06140d', border: '1px solid var(--ok)', fontWeight: 600 } as const
@@ -197,6 +290,8 @@ export function PlateCheck({
   /** For a failure with a later print of the piece: which print replaced it
    *  (its id), none yet (null), or not answered (undefined). Never guessed. */
   const [replaceWith, setReplaceWith] = useState<string | null | undefined>(undefined)
+  /** The piece whose replacement question is up. */
+  const [asking, setAsking] = useState<{ key: string; c: Copy; label: string; later: PrintRunRow[] } | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   if (!rows.length || (!canPass && !canFail)) return null
@@ -362,7 +457,7 @@ export function PlateCheck({
                         className="btn sm"
                         style={FAIL}
                         disabled={off}
-                        onClick={() => openFail(key)}
+                        onClick={() => (later.length && failing !== key ? setAsking({ key, c, label, later }) : openFail(key))}
                       >
                         ✕ Fail
                       </button>
@@ -404,20 +499,13 @@ export function PlateCheck({
                       The {r.where ?? 'earlier'} piece failed, and this plate's print replaced it. Say what went wrong with the first one.
                     </p>
                   )}
-                  {!fromHere && later.length > 0 && (
-                    <>
-                      <label className="lbl">Was a later print its replacement?</label>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }} role="group" aria-label="Was a later print its replacement?">
-                        {later.map((x) => (
-                          <button key={x.id} type="button" className={`chip ${replaceWith === x.id ? 'on' : ''}`} onClick={() => setReplaceWith(x.id)}>
-                            Yes — the {describeRun(x.id) ?? 'later'} print
-                          </button>
-                        ))}
-                        <button type="button" className={`chip ${replaceWith === null ? 'on' : ''}`} onClick={() => setReplaceWith(null)}>
-                          No — print it again
-                        </button>
-                      </div>
-                    </>
+                  {!fromHere && later.length > 0 && replaceWith !== undefined && (
+                    <p className="hint" style={{ marginTop: 0 }} data-testid="replacement-answer">
+                      {replaceWith ? `Replaced by the ${describeRun(replaceWith) ?? 'later'} print.` : 'Not replaced yet — it goes back to print again.'}{' '}
+                      <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }} onClick={() => setAsking({ key, c, label, later })}>
+                        change
+                      </button>
+                    </p>
                   )}
                   <label className="lbl">What went wrong</label>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
@@ -465,6 +553,24 @@ export function PlateCheck({
           )
         })
       })}
+      {asking && (
+        <ReplacementDialog
+          ctx={ctx}
+          jobId={jobId}
+          piece={asking.label}
+          failedOn={asking.c.runId}
+          candidates={asking.later}
+          slices={slices}
+          describe={describeRun}
+          onCancel={() => setAsking(null)}
+          onAnswer={(by) => {
+            const k = asking.key
+            setAsking(null)
+            if (failing === k) setReplaceWith(by)
+            else openFail(k, by)
+          }}
+        />
+      )}
       {error && (
         <div className="attn crit" role="alert" style={{ marginTop: 6 }}>
           <span>{error}</span>
