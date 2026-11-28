@@ -162,6 +162,8 @@ function ReplacementDialog({
   candidates,
   slices,
   describe,
+  canPass,
+  start = null,
   onAnswer,
   onCancel,
 }: {
@@ -172,10 +174,20 @@ function ReplacementDialog({
   candidates: PrintRunRow[]
   slices: SliceImportRow[]
   describe: (runId: string) => string | null
-  onAnswer: (runId: string | null) => void
+  /** At Review: the replacement can be judged in the same breath. */
+  canPass: boolean
+  /** Already known which print replaced it (from the later plate). */
+  start?: string | null
+  /** Which print replaced it (null: none), and whether it passed. */
+  onAnswer: (runId: string | null, pass: boolean) => void
   onCancel: () => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  // Step 2: which print, chosen -- now how did it come off? Like matching a
+  // bank line: both sides settle at once, but whether the replacement is
+  // good is the person's inspection, never assumed (CG, 23 Nov rule).
+  const [chosen, setChosen] = useState<string | null>(start)
+  const pick = (id: string) => (canPass ? setChosen(id) : onAnswer(id, false))
   const refs = useRunPhotoRefs(ctx, jobId, candidates.map((c) => c.id).join(','))
   useEffect(() => {
     const d = ref.current
@@ -193,8 +205,43 @@ function ReplacementDialog({
       style={{ width: 'min(760px, 95vw)' }}
     >
       <div className="dlg-head">
-        <h3 id="replacement-title">Was this piece printed again?</h3>
+        <h3 id="replacement-title">{chosen ? 'How did the replacement come off?' : 'Was this piece printed again?'}</h3>
       </div>
+      {chosen ? (
+        <>
+          <div className="dlg-body">
+            <p style={{ marginTop: 0 }}>
+              <b>{piece}</b> from the {describe(chosen) ?? 'later'} print replaces the failed one. Did it come off good?
+            </p>
+            {(() => {
+              const c = candidates.find((x) => x.id === chosen)
+              const sl = c ? slices.find((s) => s.id === c.sliceImportId) : null
+              return c ? (
+                <PlatePictures
+                  ctx={ctx}
+                  preview={sl?.thumbnail ?? null}
+                  fileName={sl?.fileName ?? ''}
+                  shots={refs[c.id] ? [{ runId: c.id, inboxId: refs[c.id], date: c.startedAt?.slice(0, 10) ?? null, outcome: c.outcome }] : []}
+                />
+              ) : null
+            })()}
+          </div>
+          <div className="dlg-foot" style={{ justifyContent: 'space-between' }}>
+            <button type="button" className="btn sm ghost" onClick={() => (start ? onCancel() : setChosen(null))}>
+              {start ? "Cancel — don't fail it" : '← Back'}
+            </button>
+            <span style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="btn sm" onClick={() => onAnswer(chosen, false)}>
+                I'll check it later
+              </button>
+              <button type="button" className="btn sm" style={PASS} onClick={() => onAnswer(chosen, true)}>
+                ✓ Good — pass it
+              </button>
+            </span>
+          </div>
+        </>
+      ) : (
+        <>
       <div className="dlg-body">
         <p style={{ marginTop: 0 }}>
           You're failing <b>{piece}</b>
@@ -218,7 +265,7 @@ function ReplacementDialog({
                   <div style={{ fontWeight: 600 }}>{when}</div>
                   {sl && <div className="pmeta" style={{ wordBreak: 'break-word' }}>{sl.fileName}</div>}
                 </div>
-                <button type="button" className="btn sm" style={PASS} onClick={() => onAnswer(c.id)}>
+                <button type="button" className="btn sm" style={PASS} onClick={() => pick(c.id)}>
                   Yes — this print replaced it
                 </button>
               </div>
@@ -230,10 +277,12 @@ function ReplacementDialog({
         <button type="button" className="btn sm ghost" onClick={onCancel}>
           Cancel — don't fail it
         </button>
-        <button type="button" className="btn sm" onClick={() => onAnswer(null)}>
+        <button type="button" className="btn sm" onClick={() => onAnswer(null, false)}>
           No — it still needs reprinting
         </button>
       </div>
+        </>
+      )}
     </dialog>
   )
 }
@@ -291,7 +340,9 @@ export function PlateCheck({
    *  (its id), none yet (null), or not answered (undefined). Never guessed. */
   const [replaceWith, setReplaceWith] = useState<string | null | undefined>(undefined)
   /** The piece whose replacement question is up. */
-  const [asking, setAsking] = useState<{ key: string; c: Copy; label: string; later: PrintRunRow[] } | null>(null)
+  const [asking, setAsking] = useState<{ key: string; c: Copy; label: string; later: PrintRunRow[]; start?: string } | null>(null)
+  /** With a replacement: the person said it came off good. */
+  const [passIt, setPassIt] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   if (!rows.length || (!canPass && !canFail)) return null
@@ -326,13 +377,14 @@ export function PlateCheck({
    *  print was its replacement -- mark it printed by that one, so each
    *  plate shows its own piece: "failed here, reprinted there" on the
    *  first, the replacement to check on the second. */
-  async function failCopy(c: Copy, note: string, fixed: File | null, by: string | null) {
+  async function failCopy(c: Copy, note: string, fixed: File | null, by: string | null, pass = false) {
     if (!by) return move([c], 'reprint', note, fixed, c.runId)
     setSaving(true)
     setError(null)
     try {
       await setCopyStates(ctx.shop.id, c.part.id, ctx.profile.id, [c.copy - 1], 'reprint', note, c.runId)
       await setCopyStates(ctx.shop.id, c.part.id, ctx.profile.id, [c.copy - 1], 'printed', `Replaced by the ${describeRun(by) ?? 'later'} print.`, by)
+      if (pass && canPass) await setCopyStates(ctx.shop.id, c.part.id, ctx.profile.id, [c.copy - 1], 'passed', 'The replacement came off good.', by)
       setFailing(null)
       await onChanged()
     } catch (e) {
@@ -364,6 +416,7 @@ export function PlateCheck({
     setFix('')
     setFixedFile(null)
     setReplaceWith(preset)
+    setPassIt(false)
   }
 
   const off = busy || saving
@@ -429,7 +482,6 @@ export function PlateCheck({
           const later = replacementCandidates(c, runs, slices)
           // On a plate that printed it again: this plate's own print, if it could be the replacement.
           const here = r.kind === 'elsewhere' ? later.find((x) => runIds.has(x.id)) ?? null : null
-          const fromHere = failing === key && replaceWith != null && runIds.has(replaceWith)
           return (
             <div key={key}>
               <div className={`objrow ${c.state === 'reprint' ? 'failed' : ''}`.trim()} data-testid={testid}>
@@ -470,7 +522,7 @@ export function PlateCheck({
                         className="btn sm ghost"
                         disabled={off}
                         title={`If the ${r.where ?? 'earlier'} piece was bad and this print replaced it`}
-                        onClick={() => openFail(key, here.id)}
+                        onClick={() => setAsking({ key, c, label, later, start: here.id })}
                       >
                         Replaced a bad one?
                       </button>
@@ -494,14 +546,11 @@ export function PlateCheck({
               </div>
               {failing === key && (
                 <div className="fld" style={{ margin: '4px 0 8px', padding: 8, background: 'var(--panel-3)', borderRadius: 6 }}>
-                  {fromHere && (
-                    <p className="hint" style={{ marginTop: 0 }}>
-                      The {r.where ?? 'earlier'} piece failed, and this plate's print replaced it. Say what went wrong with the first one.
-                    </p>
-                  )}
-                  {!fromHere && later.length > 0 && replaceWith !== undefined && (
+                  {later.length > 0 && replaceWith !== undefined && (
                     <p className="hint" style={{ marginTop: 0 }} data-testid="replacement-answer">
-                      {replaceWith ? `Replaced by the ${describeRun(replaceWith) ?? 'later'} print.` : 'Not replaced yet — it goes back to print again.'}{' '}
+                      {replaceWith
+                        ? `Replaced by the ${describeRun(replaceWith) ?? 'later'} print${passIt ? ', which came off good — it passes.' : ' — check it on its plate.'}`
+                        : 'Not replaced yet — it goes back to print again.'}{' '}
                       <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }} onClick={() => setAsking({ key, c, label, later })}>
                         change
                       </button>
@@ -532,16 +581,16 @@ export function PlateCheck({
                       className="btn sm"
                       style={FAIL}
                       disabled={off || !why.trim() || (later.length > 0 && replaceWith === undefined)}
-                      onClick={() => void failCopy(c, reprintNote(why, fix, null), replaceWith ? null : fixedFile, replaceWith ?? null)}
+                      onClick={() => void failCopy(c, reprintNote(why, fix, null), replaceWith ? null : fixedFile, replaceWith ?? null, passIt)}
                     >
-                      {replaceWith ? 'Fail it — replaced' : 'Send it back'}
+                      {replaceWith ? (passIt ? 'Fail it — replacement passes' : 'Fail it — replaced') : 'Send it back'}
                     </button>
                     <button type="button" className="btn sm ghost" onClick={() => setFailing(null)}>
                       Cancel
                     </button>
                     <span className="hint" style={{ margin: 0 }}>
                       {replaceWith
-                        ? `Failed on its own plate; the ${describeRun(replaceWith) ?? 'later'} print counts as this copy, to check on its plate.`
+                        ? `Failed on its own plate; the ${describeRun(replaceWith) ?? 'later'} print counts as this copy${passIt ? ', passed.' : ', to check on its plate.'}`
                         : later.length > 0 && replaceWith === undefined
                           ? 'Say whether a later print replaced it first.'
                           : 'It goes back on the list to print again, with this reason.'}
@@ -562,12 +611,15 @@ export function PlateCheck({
           candidates={asking.later}
           slices={slices}
           describe={describeRun}
+          canPass={canPass}
+          start={asking.start ?? null}
           onCancel={() => setAsking(null)}
-          onAnswer={(by) => {
+          onAnswer={(by, pass) => {
             const k = asking.key
             setAsking(null)
-            if (failing === k) setReplaceWith(by)
-            else openFail(k, by)
+            if (failing !== k) openFail(k, by)
+            else setReplaceWith(by)
+            setPassIt(pass)
           }}
         />
       )}
