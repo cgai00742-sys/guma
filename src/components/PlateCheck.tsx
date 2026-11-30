@@ -47,6 +47,10 @@ interface Copy {
   state: PartStatus
   /** The print that made this copy last, if one did. */
   runId: string | null
+  /** What it was before its last mark -- where Undo takes it. A copy a
+   *  failed print sent straight from "to print" to "failed" goes back to
+   *  "to print", never to printed. */
+  before: PartStatus
 }
 
 /** One part on the plate, and the copies its pass or fail acts on. */
@@ -90,7 +94,8 @@ export function plateRows(
     if (!p) continue
     const states = statesOf(p)
     const lastRun = copyRuns(p)
-    const copy = (c: number): Copy => ({ part: p, copy: c, state: states[c - 1], runId: lastRun.get(c) ?? null })
+    const before = copyBefore(p)
+    const copy = (c: number): Copy => ({ part: p, copy: c, state: states[c - 1], runId: lastRun.get(c) ?? null, before: before.get(c) ?? 'printed' })
     const mine = [...lastRun].filter(([c, r]) => r && runIds.has(r) && states[c - 1] && states[c - 1] !== 'pending').map(([c]) => copy(c))
     if (mine.length) {
       rows.push({ part: p, onPlate: n, copies: mine, kind: 'mine', where: null })
@@ -124,6 +129,20 @@ function copyRuns(p: PartRow): Map<number, string | null> {
     if (h.kind === 'status' && (h.toStatus === 'printed' || (h.toStatus === 'reprint' && h.runId)))
       for (const c of h.copies ?? []) lastRun.set(c, h.runId ?? null)
   return lastRun
+}
+
+/** Each copy's state before its last mark, replayed from the history.
+ *  Copies an event did not name (whole-part moves) are left out. */
+function copyBefore(p: PartRow): Map<number, PartStatus> {
+  const now = new Map<number, PartStatus>()
+  const before = new Map<number, PartStatus>()
+  for (const h of [...p.history].sort((a, b) => a.at.localeCompare(b.at) || a.id - b.id))
+    if (h.kind === 'status' && h.toStatus)
+      for (const c of h.copies ?? []) {
+        before.set(c, now.get(c) ?? 'pending')
+        now.set(c, h.toStatus)
+      }
+  return before
 }
 
 /**
@@ -536,9 +555,12 @@ export function PlateCheck({
                     className="btn sm ghost"
                     disabled={off}
                     aria-label={`Undo ${c.state === 'passed' ? 'pass' : 'fail'} on ${label}`}
-                    title="Marked the wrong one? Back to printed, not checked yet."
+                    title={c.before === 'pending' ? 'Marked the wrong one? Back to still to print.' : 'Marked the wrong one? Back to printed, not checked yet.'}
                     // Undone on the same print, so the copy stays on this plate.
-                    onClick={() => void move([c], 'printed', `Undid the ${c.state === 'passed' ? 'pass' : 'fail'}: marked by mistake.`, null, c.runId)}
+                    onClick={() => {
+                      const back = c.before === 'pending' ? 'pending' : 'printed'
+                      void move([c], back, `Undid the ${c.state === 'passed' ? 'pass' : 'fail'}: marked by mistake.`, null, back === 'pending' ? null : c.runId)
+                    }}
                   >
                     ↺ Undo
                   </button>

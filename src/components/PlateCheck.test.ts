@@ -86,4 +86,14 @@ describe('the parts on a plate (CG, 25 Nov)', () => {
       expect(plateRows([sec('cross')], [undone], new Set(['nov9']), (r) => r).map((r) => r.kind)).toEqual(['elsewhere'])
     })
   })
+
+  it('undoes a mark back to what the copy was: never printed stays never printed (bug, 29 Nov)', () => {
+    // A failed plate sends a copy that never came off straight to failed.
+    const never = part('lucha', 1, ['reprint'], [ev('bad', [1], '2026-11-12T21:00', 'reprint')])
+    expect(plateRows([sec('lucha')], [never], new Set(['bad']), (r) => r)[0].copies.map((c) => [c.state, c.before])).toEqual([['reprint', 'pending']])
+    // Printed, then failed on inspection: undo is back to printed.
+    const judged = part('lucha', 1, ['reprint'], [ev('a', [1], '2026-11-12T21:00'), ev('a', [1], '2026-11-13T09:00', 'reprint')])
+    expect(plateRows([sec('lucha')], [judged], new Set(['a']), (r) => r)[0].copies.map((c) => c.before)).toEqual(['printed'])
+  })
 })
+

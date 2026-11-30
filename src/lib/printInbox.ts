@@ -325,6 +325,8 @@ export async function photoForPrint(
   const detail = await api.loadProjectDetail(ctx.shop.id, jobId)
   const r = detail.runs.find((x) => x.id === runId)
   if (!r) throw new Error('That print is not on this project.')
+  if (!detail.slices.some((s) => s.id === r.sliceImportId))
+    throw new Error('That print was recorded without a plate file, so Guma has nowhere to show its photo. Import the plate first.')
   if (sourceRef) {
     const taken = (await api.listInbox(ctx.shop.id, 'all')).find((x) => x.sourceRef === sourceRef)
     if (taken) throw new Error(`${sourceRef} is already a different print in Guma${taken.runId ? '' : ' (still in Prints to check)'} — check which job this print was.`)
