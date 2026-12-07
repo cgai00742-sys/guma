@@ -41,6 +41,7 @@ export type InboxApi = RecordApi &
     | 'decideInbox'
     | 'listShelf'
     | 'saveInboxPhoto'
+    | 'addProjectNote'
   >
 
 async function sha1(bytes: Uint8Array): Promise<string> {
@@ -190,12 +191,28 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
         )
       const d = row.decision
       const jobId = d.jobId!
-      const importId = await plateFor(ctx, api, jobId, row, d)
       const calls = objectCalls(row)
       const failed = calls.filter((c) => c.call === 'failed').map((c) => c.label)
       const good = calls.length - failed.length
-      const outcome = failed.length === 0 ? 'success' : good === 0 ? (row.state === 'stopped' ? 'cancelled' : 'failed') : row.state === 'stopped' ? 'cancelled' : 'success'
       const spoolGrams = (row.facts.spools ?? []).reduce((a, s) => a + (Number(s.grams) || 0), 0)
+      // Stopped within seconds, nothing came off and the printer used no
+      // filament (CG, 6 Dec: job 167, 8 s, would not approve): there is no
+      // print to record -- no machine time, no material -- and its copies
+      // were never touched, so they stay to print. Approve it with a note
+      // on the project instead of a print.
+      if (good === 0 && spoolGrams === 0 && row.minutes != null && Math.round((row.minutes / 60) * 100) === 0) {
+        const why = d.reason?.trim()
+        await api.addProjectNote(
+          jobId,
+          ctx.profile.id,
+          `${row.fileName} was stopped before it printed anything (${(row.endedAt ?? row.createdAt).slice(0, 10)}${why ? `, ${why}` : ''}). No filament or machine time used; its pieces are still to print.`,
+        )
+        await api.setInboxStatus(ctx.shop.id, row.id, 'approved', null)
+        out.push({ id: row.id, ok: true, runId: null, said: `${row.fileName}: stopped before it printed anything — noted on the project, its pieces are still to print.` })
+        continue
+      }
+      const importId = await plateFor(ctx, api, jobId, row, d)
+      const outcome = failed.length === 0 ? 'success' : good === 0 ? (row.state === 'stopped' ? 'cancelled' : 'failed') : row.state === 'stopped' ? 'cancelled' : 'success'
       // A new product with no name takes the first good piece's name -- and
       // so finds the product of that name already on the Shelf.
       const asked = placeOf(d)

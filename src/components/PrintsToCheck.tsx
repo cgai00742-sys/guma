@@ -76,6 +76,9 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
   const [assemblies, setAssemblies] = useState<Record<string, AssemblyRow[]>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Why a print would not approve, shown on its own card too: the banner
+  // at the top is out of sight from a card far down the list (CG, 6 Dec).
+  const [stuck, setStuck] = useState<{ id: string; said: string } | null>(null)
   const [all, setAll] = useState(false)
   const [flash, say] = useFlash()
 
@@ -142,13 +145,17 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
   async function approve(ids: string[]) {
     setBusy(true)
     setError(null)
+    setStuck(null)
     try {
       await writes.current
       const res = await approveInbox(ctx, data, ids)
       const bad = res.find((r) => !r.ok)
       const good = res.filter((r) => r.ok).length
       if (good) say(`${good} print${good === 1 ? '' : 's'} put on ${good === 1 ? 'its project' : 'their projects'}.`)
-      if (bad) setError(`Stopped at ${bad.said} The prints after it are still waiting — they may be its reprints.`)
+      if (bad) {
+        setError(`Stopped at ${bad.said} The prints after it are still waiting — they may be its reprints.`)
+        setStuck({ id: bad.id, said: bad.said })
+      }
       await reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -314,6 +321,7 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
             busy={busy}
             onDecide={(p) => void decide(row, p)}
             onApprove={() => void approve([row.id])}
+            stuck={stuck?.id === row.id ? stuck.said : null}
             onIgnore={() => void setAside(row)}
             onCreate={(input) => createFor(row, input)}
             clients={clients}
@@ -339,6 +347,7 @@ function InboxCard({
   busy,
   onDecide,
   onApprove,
+  stuck,
   onIgnore,
   onCreate,
   clients,
@@ -352,6 +361,7 @@ function InboxCard({
   busy: boolean
   onDecide: (patch: Partial<InboxDecision>) => void
   onApprove: () => void
+  stuck: string | null
   onIgnore: () => void
   onCreate: (input: StartInput) => Promise<boolean>
   clients: ClientRow[] | null
@@ -557,9 +567,14 @@ function InboxCard({
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
           <span className="lbl">How it came off{asked ? '' : ' — your inspection'}</span>
           {!decided && !asked && calls.length > 0 && (
-            <button type="button" className="btn sm" onClick={() => setAll('good')}>
-              ✓ All came off clean
-            </button>
+            <>
+              <button type="button" className="btn sm" onClick={() => setAll('good')}>
+                ✓ All came off clean
+              </button>
+              <button type="button" className="btn sm" onClick={() => setAll('failed')}>
+                ✕ All failed
+              </button>
+            </>
           )}
           {!decided && asked && calls.length > 1 && (
             <>
@@ -679,6 +694,12 @@ function InboxCard({
           </div>
         )
       })()}
+
+      {!decided && stuck && (
+        <div className="attn crit" role="alert" style={{ marginTop: 10 }}>
+          <span>Could not approve — {stuck}</span>
+        </div>
+      )}
 
       <div className="btnrow" style={{ marginTop: 10, alignItems: 'center' }}>
         {!decided ? (

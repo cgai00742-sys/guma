@@ -602,6 +602,29 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     expect(d2.parts.length).toBeGreaterThan(0)
   })
 
+  it('approves a print stopped before it printed anything, as a note, and the next print behind it (CG, 6 Dec)', async () => {
+    const k = await setup()
+    const { approveInbox } = await import('../printInbox')
+    const jobId = await k.local.createInHouseJob(k.ctx.shop.id, { title: 'RS850', brief: '', seriesId: null, neededBy: null })
+    // Job 167: stopped after 8 seconds, no filament. Job 168: the same plate, 32 minutes in.
+    const a = await k.call('guma_inbox_add_print', { file_path: SAMPLE, source_ref: 'connect:h:167', ended_at: '2026-11-26T13:36:40-10:00', state: 'stopped', minutes: 0 })
+    const b = await k.call('guma_inbox_add_print', { file_path: SAMPLE, source_ref: 'connect:h:168', ended_at: '2026-11-26T14:09:53-10:00', state: 'stopped', minutes: 32, spools: [{ name: 'PETG', grams: 2.5 }] })
+    const [ra] = (await k.local.listInbox(k.ctx.shop.id)).filter((r) => r.id === a.inbox_id)
+    const allFailed = Object.fromEntries((ra.objects ?? []).map((o) => [o.label, 'failed' as const]))
+    await k.local.decideInbox(k.ctx.shop.id, a.inbox_id, { jobId, inspected: true, objects: allFailed, reason: 'Cancelled' })
+    await k.local.decideInbox(k.ctx.shop.id, b.inbox_id, { jobId, inspected: true, objects: allFailed, reason: 'Adhesion' })
+
+    const res = await approveInbox(k.ctx, k.local, [a.inbox_id, b.inbox_id])
+    expect(res.map((r) => r.ok)).toEqual([true, true])
+    expect(res[0]).toMatchObject({ runId: null })
+    expect(res[0].said).toMatch(/stopped before it printed anything/)
+    const d = await k.local.loadProjectDetail(k.ctx.shop.id, jobId)
+    // Only the print that ran is a print; the 8-second one is a note.
+    expect(d.runs).toHaveLength(1)
+    expect(d.runs[0].outcome).toBe('cancelled')
+    expect(await k.local.listInbox(k.ctx.shop.id, 'new')).toHaveLength(0)
+  })
+
   it('keeps the printer camera photo with a print, and with the print once approved (CG, 25 Nov)', async () => {
     const k = await setup()
     const { approveInbox } = await import('../printInbox')
