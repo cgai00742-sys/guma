@@ -22,7 +22,7 @@ import { parseJsonObject, placeOf } from './data.types'
 import { parseSliceFile, matchMaterial, matchPrinter, type SliceFileLike } from './sliceImport'
 import { fileExtras } from './fileExtras'
 import { packFile, unpackFile } from './sliceFile'
-import { norm, plainName, recordConnectPrint, type RecordApi } from './plateSync'
+import { NoMachineError, norm, plainName, recordConnectPrint, type RecordApi } from './plateSync'
 
 export type InboxApi = RecordApi &
   Pick<
@@ -150,6 +150,9 @@ export interface ApproveResult {
   ok: boolean
   runId: string | null
   said: string
+  /** Stopped because the file's printer is none of the shop's machines:
+   *  the model the file names, for the app to ask which machine ran it. */
+  needsMachine?: { model: string | null }
 }
 
 /**
@@ -232,13 +235,20 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
           place,
           grams: spoolGrams > 0 ? spoolGrams : null,
           known: true,
+          printerId: d.printerId ?? row.printerId ?? null,
         },
         api,
       )
       await api.setInboxStatus(ctx.shop.id, row.id, 'approved', res.runId)
       out.push({ id: row.id, ok: true, runId: res.runId, said: res.said })
     } catch (e) {
-      out.push({ id: row.id, ok: false, runId: null, said: `${row.fileName}: ${e instanceof Error ? e.message : String(e)}` })
+      out.push({
+        id: row.id,
+        ok: false,
+        runId: null,
+        said: `${row.fileName}: ${e instanceof Error ? e.message : String(e)}`,
+        ...(e instanceof NoMachineError ? { needsMachine: { model: e.model } } : {}),
+      })
       break
     }
   }
@@ -258,6 +268,8 @@ async function plateFor(ctx: ShopContext, api: InboxApi, jobId: string, row: Inb
   if (!text) throw new Error('Guma has no copy of the file — add it again.')
   const payload = parseJsonObject<SliceImportInput>(text)
   if (d.materialId) payload.materialId = d.materialId
+  // The machine the person said ran it: the plate keeps it for next time.
+  if (d.printerId && !payload.printerId) payload.printerId = d.printerId
   const res = await api.importSlice(ctx.shop.id, jobId, ctx.profile.id, payload)
   return res.duplicateOf ?? res.importId
 }

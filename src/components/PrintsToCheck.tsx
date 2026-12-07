@@ -79,6 +79,9 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
   // Why a print would not approve, shown on its own card too: the banner
   // at the top is out of sight from a card far down the list (CG, 6 Dec).
   const [stuck, setStuck] = useState<{ id: string; said: string } | null>(null)
+  // The file names a printer the shop does not have: ask which machine ran
+  // it, in a pop-up, then approve again (CG, 6 Dec).
+  const [askMachine, setAskMachine] = useState<{ id: string; fileName: string; model: string | null } | null>(null)
   const [all, setAll] = useState(false)
   const [flash, say] = useFlash()
 
@@ -152,7 +155,10 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
       const bad = res.find((r) => !r.ok)
       const good = res.filter((r) => r.ok).length
       if (good) say(`${good} print${good === 1 ? '' : 's'} put on ${good === 1 ? 'its project' : 'their projects'}.`)
-      if (bad) {
+      if (bad?.needsMachine) {
+        const r = rows?.find((x) => x.id === bad.id)
+        setAskMachine({ id: bad.id, fileName: r?.fileName ?? 'This print', model: bad.needsMachine.model })
+      } else if (bad) {
         setError(`Stopped at ${bad.said} The prints after it are still waiting — they may be its reprints.`)
         setStuck({ id: bad.id, said: bad.said })
       }
@@ -304,6 +310,22 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
               </button>
             </span>
           </div>
+        )}
+        {askMachine && (
+          <MachinePicker
+            fileName={askMachine.fileName}
+            model={askMachine.model}
+            machines={ctx.printerRows.filter((p) => !Number(p.archived))}
+            onPick={(printerId) => {
+              const r = rows?.find((x) => x.id === askMachine.id)
+              setAskMachine(null)
+              if (r) void decide(r, { printerId }).then(() => approve([r.id]))
+            }}
+            onCancel={() => {
+              setStuck({ id: askMachine.id, said: `Guma needs to know which machine printed it — the file says ${askMachine.model ?? 'no printer'}.` })
+              setAskMachine(null)
+            }}
+          />
         )}
         {error && (
           <div className="attn crit" role="alert" style={{ marginBottom: 8 }}>
@@ -721,6 +743,65 @@ function InboxCard({
         )}
       </div>
     </div>
+  )
+}
+
+/** Which machine ran a print whose file names a printer the shop does not
+ *  have -- sliced on the wrong profile, or a model name Guma cannot read.
+ *  One tap answers it and approves; the plate remembers the machine. */
+function MachinePicker({
+  fileName,
+  model,
+  machines,
+  onPick,
+  onCancel,
+}: {
+  fileName: string
+  model: string | null
+  machines: { id: string; name: string; model: string }[]
+  onPick: (printerId: string) => void
+  onCancel: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = ref.current
+    if (d && !d.open) d.showModal?.()
+    return () => d?.close?.()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="machine-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        onCancel()
+      }}
+      style={{ width: 'min(520px, 95vw)' }}
+    >
+      <div className="dlg-head">
+        <h3 id="machine-title">Which machine printed this?</h3>
+      </div>
+      <div className="dlg-body">
+        <p style={{ marginTop: 0 }}>
+          <b style={{ wordBreak: 'break-all' }}>{fileName}</b> was sliced for <b>{model ?? 'an unknown printer'}</b>, which is none of your machines. Pick the one it really ran on — the
+          plate remembers it.
+        </p>
+        <div style={{ display: 'grid', gap: 8 }}>
+          {machines.map((m) => (
+            <button key={m.id} type="button" className="btn" style={{ justifyContent: 'space-between', display: 'flex' }} onClick={() => onPick(m.id)}>
+              <span>{m.name}</span>
+              <span className="pmeta">{m.model}</span>
+            </button>
+          ))}
+          {machines.length === 0 && <div className="hint">You have no machines yet — add one in Equipment first.</div>}
+        </div>
+      </div>
+      <div className="dlg-foot">
+        <button type="button" className="btn sm ghost" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </dialog>
   )
 }
 

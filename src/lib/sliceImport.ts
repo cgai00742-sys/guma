@@ -702,7 +702,10 @@ async function parseGcode(src: string, fileName: string): Promise<SliceFile> {
   const pm =
     src.match(/;\s*printer_model\s*=\s*(.+)/) ?? src.match(/;\s*printer_settings_id\s*=\s*(.+)/)
   let model = pm ? pm[1].trim() : null
-  if (model && /^(mk|xl|mini)/i.test(model)) model = `Prusa ${model}` // MK4 -> Prusa MK4
+  // The same names as a .bgcode of the same file: XL2IS -> Prusa XL, so a
+  // plain .gcode finds the shop's XL too (CG, 6 Dec: job 178 said "no
+  // machine matches Prusa XL2IS").
+  if (model && /^(mk|xl|mini|coreone)/i.test(model)) model = prusaModel(model)
   return pack('gcode', fileName, sections, estMinutes, grams || null, material, notes, model, walk?.progress ?? null)
 }
 
@@ -903,7 +906,9 @@ export function matchPrinter<T extends { id: string; name: string; model: string
   detected: string | null,
 ): T | null {
   if (!detected) return null
-  const d = norm(detected)
+  // "Prusa XL2IS" (saved from a .gcode before 6 Dec) is a Prusa XL.
+  const code = detected.match(/^\s*prusa\s+([a-z0-9.]+)\s*$/i)
+  const d = norm(code ? (prusaModel(code[1]) ?? detected) : detected)
   if (!d) return null
 
   // Every tier reads ONE field, and skips a printer whose field is empty.

@@ -625,6 +625,27 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     expect(await k.local.listInbox(k.ctx.shop.id, 'new')).toHaveLength(0)
   })
 
+  it('asks which machine ran a print sliced for a printer the shop does not have, and the plate remembers it (CG, 6 Dec)', async () => {
+    const k = await setup()
+    const { approveInbox } = await import('../printInbox')
+    const jobId = await k.local.createInHouseJob(k.ctx.shop.id, { title: 'Guahan', brief: '', seriesId: null, neededBy: null })
+    const dir = mkdtempSync(join(tmpdir(), 'guma-machine-'))
+    const path = join(dir, 'guahan_MK3S.gcode')
+    writeFileSync(path, readFileSync(REEF, 'utf8').replace(/; printer_model = XL/, '; printer_model = MK3S').replace(/; printer_settings_id = .*/, ''))
+    const r = await k.call('guma_inbox_add_print', { file_path: path, source_ref: 'connect:h:178', ended_at: '2026-12-03T16:49:01-10:00', state: 'finished', minutes: 122 })
+    await k.local.decideInbox(k.ctx.shop.id, r.inbox_id, { jobId, inspected: true })
+    const first = await approveInbox(k.ctx, k.local, [r.inbox_id])
+    expect(first[0]).toMatchObject({ ok: false, needsMachine: { model: 'Prusa MK3' } })
+
+    const machine = k.ctx.printerRows[0].id
+    await k.local.decideInbox(k.ctx.shop.id, r.inbox_id, { jobId, inspected: true, printerId: machine })
+    const again = await approveInbox(k.ctx, k.local, [r.inbox_id])
+    expect(again[0].ok).toBe(true)
+    const d = await k.local.loadProjectDetail(k.ctx.shop.id, jobId)
+    expect(d.runs).toHaveLength(1)
+    expect(d.runs[0].printerId).toBe(machine)
+  })
+
   it('keeps the printer camera photo with a print, and with the print once approved (CG, 25 Nov)', async () => {
     const k = await setup()
     const { approveInbox } = await import('../printInbox')

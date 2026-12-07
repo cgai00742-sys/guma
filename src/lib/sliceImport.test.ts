@@ -392,6 +392,17 @@ describe('matching the file to what the shop owns', () => {
     expect(matchPrinter(printers, 'Bambu Lab H2D')?.id).toBe('p3')
   })
 
+  it('reads a Prusa code as the machine it is: XL2IS is the shop\'s XL, whatever its toolheads (CG, 6 Dec)', async () => {
+    const hatsa = [{ id: 'h', name: 'Hatsa', model: 'Prusa XL (5 toolheads)' }]
+    // Saved from a plain .gcode before the fix.
+    expect(matchPrinter(hatsa, 'Prusa XL2IS')?.id).toBe('h')
+    expect(matchPrinter(hatsa, 'Prusa XL')?.id).toBe('h')
+    expect(matchPrinter(hatsa, 'Prusa MK4S')).toBeNull()
+    // And a plain .gcode now names it the way a .bgcode does.
+    const g = await parseSliceFile(gcodeFile('Guahan_2MM_TOP.gcode', PRUSA_FOOTER.replace(/; printer_model = .*/, '') + '\n; printer_model = XL2IS\n'))
+    expect(g.printerModel).toBe('Prusa XL')
+  })
+
   it('ignores punctuation and case', () => {
     expect(matchPrinter(printers, 'prusa-xl')?.id).toBe('p1')
   })

@@ -100,6 +100,18 @@ export interface ConnectPrint {
   /** Skip the same-day check: the caller knows this is a new print (the
    *  Inbox does -- each print there is one printer job, once). */
   known?: boolean
+  /** The machine it ran on, when the person said; else the plate's. */
+  printerId?: string | null
+}
+
+/** The file's printer is none of the shop's machines: the person says
+ *  which one ran it. */
+export class NoMachineError extends Error {
+  readonly model: string | null
+  constructor(model: string | null) {
+    super(`No machine matches ${model ?? 'this file'} — pick it on the plate in Guma first.`)
+    this.model = model
+  }
 }
 
 /** What recording a print needs from a backend: local for guma-mcp, the
@@ -148,8 +160,8 @@ export async function recordConnectPrint(
   )
   if (dup && !print.known) return { recorded: false, runId: dup.id, said: `${slice.fileName} on ${print.printedOn} is already recorded.` }
 
-  const printerId = slice.printerId ?? matchPrinter(ctx.printerRows, slice.printerModel)?.id ?? null
-  if (!printerId) throw new Error(`No machine matches ${slice.printerModel ?? 'this file'} — pick it on the plate in Guma first.`)
+  const printerId = print.printerId ?? slice.printerId ?? matchPrinter(ctx.printerRows, slice.printerModel)?.id ?? null
+  if (!printerId) throw new NoMachineError(slice.printerModel)
   const materialId = print.materialId ?? slice.materialId ?? matchMaterial(ctx.materials, slice.materialText)?.id ?? null
   const clean = print.outcome === 'success'
   const failedSet = new Set((print.failedObjects ?? []).map(norm))

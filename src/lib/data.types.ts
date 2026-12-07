@@ -1850,6 +1850,9 @@ export interface InboxDecision {
    *  go to the shelf to be sold"). None: they wait in Made. */
   place?: InboxPlace | null
   note?: string | null
+  /** The machine it ran on, chosen by the person when the file's printer
+   *  matches none of the shop's (CG, 6 Dec: sliced for the wrong XL). */
+  printerId?: string | null
 }
 
 /** Where a print's good pieces go once approved -- the same places the
