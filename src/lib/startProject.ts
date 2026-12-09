@@ -15,7 +15,7 @@
 import type * as Local from './data.local'
 import type { ShopContext } from './data.types'
 
-export type StartApi = Pick<typeof Local, 'listJobs' | 'listClients' | 'createInHouseJob' | 'nextJobRef' | 'saveQuote' | 'takeProjectIn'>
+export type StartApi = Pick<typeof Local, 'listJobs' | 'listClients' | 'createInHouseJob' | 'nextJobRef' | 'saveQuote' | 'takeProjectIn' | 'addProjectNote'>
 
 export type StartInput = { kind: 'inhouse'; title: string } | { kind: 'client'; title: string; clientName: string }
 
@@ -51,7 +51,12 @@ export async function startProject(ctx: ShopContext, api: StartApi, input: Start
     client: { name: clientName, contact: '', email: '', phone: '', source: '' },
     job: {
       title,
-      brief: `Started from ${from} — printed before it was quoted. Quote it to move it on.`,
+      // Empty, not a status line: the brief is what the quote prints as
+      // Scope, and "Started from Prints to check -- printed before it was
+      // quoted" reached a client that way (CG, 9 Dec, 32" Anson). How it
+      // started goes on the activity log instead, and the Intake gate asks
+      // for a real brief like it does for any other job.
+      brief: '',
       neededBy: null,
       assetOrigin: 'ready',
     },
@@ -72,5 +77,6 @@ export async function startProject(ctx: ShopContext, api: StartApi, input: Start
     },
   })
   await api.takeProjectIn(ctx.shop.id, saved.jobId, ctx.profile.id)
+  await api.addProjectNote(saved.jobId, ctx.profile.id, `Started from ${from} — printed before it was quoted.`)
   return saved.jobId
 }

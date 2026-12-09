@@ -10,6 +10,7 @@
  * card, so reprinting a quote a client already holds can never change a number
  * on it.
  */
+import { printDoc } from '../lib/printDoc'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { listQuoteBuilds, loadQuoteForPrint, type QuoteBuildRow } from '../lib/data'
@@ -50,6 +51,19 @@ const MONO = "'JetBrains Mono',monospace"
 // identically to the copy the client already has. See src/lib/dates.ts.
 const longDate = (iso: string, locale: string) => formatDate(iso, locale, 'long')
 const shortDate = (iso: string, locale: string) => formatDate(iso, locale, 'short')
+
+/**
+ * The brief as a client may read it, or null to leave Scope off the page.
+ * Projects started from Prints to check had a status line written into
+ * the brief -- "Started from Prints to check -- printed before it was
+ * quoted. Quote it to move it on." -- and it printed as Scope on a client's
+ * quote (CG, 9 Dec). New ones no longer get it; old ones are caught here.
+ */
+export function clientScope(brief: string | null | undefined): string | null {
+  const b = (brief ?? '').trim()
+  if (!b || /^Started from .+ printed before it was quoted\./.test(b)) return null
+  return b
+}
 
 /** Container: reads the sent quote by id. */
 export default function QuoteDoc() {
@@ -167,6 +181,11 @@ export function QuoteDocument({ row }: { row: any }) {
   const shop = row.shops
   const job = row.jobs
   const client = job.clients
+  const scope = clientScope(job.brief)
+  // Work already on a machine (or done): "before design starts" is a
+  // promise about the past (CG, 9 Dec: the 32" Anson, quoted after it was
+  // printed). The deposit is then due on acceptance.
+  const underWay = ['scheduled', 'building', 'review', 'delivered'].includes(job.phase)
 
   return (
     <>
@@ -201,7 +220,7 @@ export function QuoteDocument({ row }: { row: any }) {
         </Link>
         <button
           type="button"
-          onClick={() => window.print()}
+          onClick={() => void printDoc()}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -358,6 +377,9 @@ export function QuoteDocument({ row }: { row: any }) {
               ))}
             </div>
           </div>
+          {/* No brief, no Scope: the title already heads the page, and
+              repeating it here read as filler. */}
+          {scope && (
           <div>
             <div
               style={{
@@ -371,9 +393,10 @@ export function QuoteDocument({ row }: { row: any }) {
               Scope
             </div>
             <div style={{ fontSize: 10, lineHeight: 1.55, color: '#3C4C5C', textWrap: 'pretty' }}>
-              {job.brief || job.title}
+              {scope}
             </div>
           </div>
+          )}
         </div>
 
         {/* Every row shows its arithmetic in the middle column. */}
@@ -526,7 +549,9 @@ export function QuoteDocument({ row }: { row: any }) {
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 20 }}>
               <div style={{ fontSize: 12, fontWeight: 650, color: INK_DARK }}>
-                Deposit due before {rates.depositWhen === 'print' ? 'printing' : 'design starts'}
+                {underWay
+                  ? 'Deposit due on acceptance'
+                  : `Deposit due before ${rates.depositWhen === 'print' ? 'printing' : 'design starts'}`}
               </div>
               <div style={{ fontFamily: MONO, fontSize: 15, fontWeight: 650, color: INK_DARK }}>
                 {money(q.deposit)}
@@ -534,7 +559,9 @@ export function QuoteDocument({ row }: { row: any }) {
             </div>
             <div style={{ fontSize: 9.5, lineHeight: 1.6, color: '#3C4C5C', marginTop: 6, textWrap: 'pretty' }}>
               {trimPct(rates.depositPct, rates.locale)}% of the total.{' '}
-              {q.needsDesign
+              {underWay
+                ? 'The work is already under way.'
+                : q.needsDesign
                 ? `Modeling begins once it clears; the ${shop.lead_days}-day turnaround is counted from that day, not from today.`
                 : 'The project is scheduled onto a machine once it clears.'}{' '}
               Balance of {money(q.balance)} is due on delivery.

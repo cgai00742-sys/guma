@@ -1123,7 +1123,7 @@ export async function loadQuoteForPrint(quoteId: string) {
   const { data, error } = await supabase
     .from('quotes')
     .select(
-      `*, jobs!inner ( id, ref, title, brief, asset_origin, needed_by,
+      `*, jobs!inner ( id, ref, title, brief, asset_origin, needed_by, phase,
                        clients!inner ( name, contact, email, phone ) ),
           shops!inner ( * )`,
     )

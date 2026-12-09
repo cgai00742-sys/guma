@@ -23,6 +23,7 @@
  * route is mounted for the same reason it is there — this is a document on
  * white, not a screen of a dark-surface app.
  */
+import { printDoc } from '../lib/printDoc'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { PHASE_LABEL, phaseLabel } from '../lib/gates'
@@ -143,7 +144,7 @@ export default function Closeout() {
         </button>
         <button
           type="button"
-          onClick={() => window.print()}
+          onClick={() => void printDoc()}
           style={{
             height: 30,
             padding: '0 12px',

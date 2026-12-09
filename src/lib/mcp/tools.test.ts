@@ -578,6 +578,9 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     expect(d).toMatchObject({ phase: 'intake', title: 'Proa hull fittings' })
     expect(d.client.name).toBe('Sakman Mario')
     expect(d.facts.kind).toBe('client')
+    // How it started is on the record, never in the brief a quote prints as Scope.
+    expect(d.brief ?? '').toBe('')
+    expect(d.events.some((e) => (e.body ?? '').includes('printed before it was quoted'))).toBe(true)
     expect((await k.local.listJobs(k.ctx.shop.id)).some((j) => j.jobId === jobId)).toBe(true)
     const listed = await k.call('guma_list_projects', {})
     expect(listed.find((j: any) => j.job_id === jobId)?.quoted_total ?? null).toBeNull()
