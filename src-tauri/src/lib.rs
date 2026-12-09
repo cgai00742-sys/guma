@@ -308,6 +308,12 @@ fn migrations() -> Vec<tauri_plugin_sql::Migration> {
       sql: include_str!("../migrations/0050_delivery_cost.sql"),
       kind: tauri_plugin_sql::MigrationKind::Up,
     },
+    tauri_plugin_sql::Migration {
+      version: 51,
+      description: "a purchase typed wrong can be fixed in place",
+      sql: include_str!("../migrations/0051_purchase_fix.sql"),
+      kind: tauri_plugin_sql::MigrationKind::Up,
+    },
   ]
 }
 

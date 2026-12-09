@@ -9,6 +9,7 @@
  * migration — this screen just never grew the UI to reach them until now.
  * Nothing here is a constant in the code — that is the whole point.
  */
+import BulkQty, { bulkUnit, toBase } from '../components/BulkQty'
 import { EquipmentPane, HardwarePane } from './EquipmentHardware'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { isDemo, switchWorkspace } from '../lib/workspace'
@@ -38,6 +39,7 @@ import {
   listMaterialLedger,
   type StockEntry,
   deleteMaterialPurchase,
+  updateMaterialPurchase,
   toRateSet,
   type ShopContext,
   type ShopIdentityInput,
@@ -47,6 +49,7 @@ import {
   type PrinterInput,
   type MaterialRow,
   type MaterialPurchaseRow,
+  type MaterialPurchaseInput,
   resetWorkspace,
 } from '../lib/data'
 import { todayISO } from '../lib/dates'
@@ -1795,18 +1798,10 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
                 {openId === m.id && (
                   <tr>
                     <td colSpan={8} style={{ background: 'var(--panel-2)', padding: '12px 14px' }}>
-                      <PurchaseLog
+                      <MaterialHistory
                         ctx={ctx}
                         material={m}
                         money={money}
-                        onChanged={async () => {
-                          await reload()
-                          onSaved()
-                        }}
-                      />
-                      <StockPanel
-                        ctx={ctx}
-                        material={m}
                         onChanged={async () => {
                           await reload()
                           onSaved()
@@ -1854,6 +1849,45 @@ function fmtQty(qty: number, unit: 'g' | 'ml'): string {
 }
 
 /**
+ * The purchases and the stock ledger, sharing which purchase is being
+ * fixed: "fix" on a ledger line opens that purchase above, and a fix
+ * reloads the ledger below.
+ */
+function MaterialHistory({
+  ctx,
+  material,
+  money,
+  onChanged,
+}: {
+  ctx: ShopContext
+  material: MaterialRow
+  money: (n: number) => string
+  onChanged: () => Promise<void>
+}) {
+  const [fixId, setFixId] = useState<string | null>(null)
+  const [version, setVersion] = useState(0)
+  const changed = async () => {
+    setVersion((v) => v + 1)
+    await onChanged()
+  }
+  return (
+    <>
+      <PurchaseLog ctx={ctx} material={material} money={money} fixId={fixId} setFixId={setFixId} version={version} onChanged={changed} />
+      <StockPanel
+        ctx={ctx}
+        material={material}
+        version={version}
+        onFix={(id) => {
+          setFixId(id)
+          requestAnimationFrame(() => document.getElementById(`fix-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+        }}
+        onChanged={changed}
+      />
+    </>
+  )
+}
+
+/**
  * One material's stock: weigh it, and see every reason the number moved.
  *
  * The ledger is the point. A shop that sees "−412 g · Oʻahu" and "−380 g ·
@@ -1865,15 +1899,20 @@ function fmtQty(qty: number, unit: 'g' | 'ml'): string {
 function StockPanel({
   ctx,
   material,
+  version = 0,
+  onFix,
   onChanged,
 }: {
   ctx: ShopContext
   material: MaterialRow
+  /** Bumped when a purchase above changes, to re-read the ledger. */
+  version?: number
+  /** Open a purchase for fixing. */
+  onFix?: (purchaseId: string) => void
   onChanged: () => Promise<void>
 }) {
   const [entries, setEntries] = useState<StockEntry[] | null>(null)
   const [counted, setCounted] = useState('')
-  const [inKg, setInKg] = useState(material.unit === 'g')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1887,7 +1926,7 @@ function StockPanel({
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [material.id])
+  }, [material.id, version])
 
   async function count() {
     const n = Number(counted)
@@ -1895,7 +1934,7 @@ function StockPanel({
     setBusy(true)
     setError(null)
     try {
-      const qty = inKg ? n * 1000 : n
+      const qty = n * 1000
       const { delta } = await recordStockCount(ctx.shop.id, material.id, ctx.profile.id, {
         countedOn: todayISO(),
         counted: qty,
@@ -1925,22 +1964,8 @@ function StockPanel({
           <label className="lbl" htmlFor={`count-${material.id}`}>
             What is actually there
           </label>
-          <input
-            id={`count-${material.id}`}
-            type="number"
-            min="0"
-            step="any"
-            value={counted}
-            placeholder={inKg ? 'kg' : material.unit}
-            onChange={(e) => setCounted(e.target.value)}
-          />
+          <BulkQty id={`count-${material.id}`} unit={material.unit} value={counted} onChange={setCounted} placeholder="0.45" />
         </div>
-        {material.unit === 'g' && (
-          <label className="hint" style={{ display: 'flex', gap: 6, alignItems: 'center', margin: 0 }}>
-            <input type="checkbox" checked={inKg} onChange={(e) => setInKg(e.target.checked)} />
-            in kilos
-          </label>
-        )}
         <div className="fld" style={{ margin: 0, flex: 1, minWidth: 180 }}>
           <label className="lbl" htmlFor={`count-note-${material.id}`}>
             Note
@@ -1990,7 +2015,22 @@ function StockPanel({
                     {e.on || '—'}
                   </td>
                   <td>
-                    {e.kind === 'purchase' && <>Bought{e.note ? ` · ${e.note}` : ''}</>}
+                    {e.kind === 'purchase' && (
+                      <>
+                        Bought{e.note ? ` · ${e.note}` : ''}
+                        {onFix && (
+                          <button
+                            type="button"
+                            className="linkbtn"
+                            style={{ width: 'auto', marginTop: 0, marginLeft: 8, display: 'inline', padding: 0, fontSize: 11 }}
+                            title="Typed the amount or price wrong? Fix the purchase."
+                            onClick={() => onFix(e.id)}
+                          >
+                            fix
+                          </button>
+                        )}
+                      </>
+                    )}
                     {e.kind === 'count' && (
                       <>
                         Counted {fmtQty(e.counted ?? 0, material.unit)}
@@ -2034,11 +2074,18 @@ function PurchaseLog({
   ctx,
   material,
   money,
+  fixId = null,
+  setFixId = () => {},
+  version = 0,
   onChanged,
 }: {
   ctx: ShopContext
   material: MaterialRow
   money: (n: number) => string
+  /** The purchase open for fixing, if any. */
+  fixId?: string | null
+  setFixId?: (id: string | null) => void
+  version?: number
   onChanged: () => Promise<void>
 }) {
   const [log, setLog] = useState<MaterialPurchaseRow[] | null>(null)
@@ -2047,8 +2094,7 @@ function PurchaseLog({
   // Filament is bought by the kilo and priced by the gram. Rather than make
   // someone do that arithmetic (and get it wrong once, silently, forever),
   // the form takes whichever unit they are holding.
-  const [bulk, setBulk] = useState(material.unit === 'g')
-  const [qty, setQty] = useState(material.unit === 'g' ? '1' : '1000')
+  const [qty, setQty] = useState('1')
   const [cost, setCost] = useState('')
   const [when, setWhen] = useState(todayISO)
   const [supplier, setSupplier] = useState('')
@@ -2062,9 +2108,9 @@ function PurchaseLog({
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [material.id])
+  }, [material.id, version])
 
-  const baseQty = Number(qty) * (bulk ? 1000 : 1)
+  const baseQty = toBase(qty)
   const unitCost = baseQty > 0 && Number(cost) > 0 ? Number(cost) / baseQty : null
   const valid = baseQty > 0 && Number(cost) >= 0 && cost.trim() !== ''
 
@@ -2081,6 +2127,21 @@ function PurchaseLog({
       })
       setCost('')
       setNote('')
+      await load()
+      await onChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function fix(id: string, input: MaterialPurchaseInput) {
+    setBusy(true)
+    setError(null)
+    try {
+      await updateMaterialPurchase(ctx.shop.id, id, input)
+      setFixId(null)
       await load()
       await onChanged()
     } catch (e) {
@@ -2116,24 +2177,7 @@ function PurchaseLog({
           <label className="lbl" htmlFor={`mp-qty-${material.id}`}>
             How much
           </label>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
-              id={`mp-qty-${material.id}`}
-              type="number"
-              min="0"
-              step="0.01"
-              value={qty}
-              onChange={(e) => setQty(e.target.value)}
-            />
-            <select
-              value={bulk ? 'bulk' : 'base'}
-              style={{ width: 'auto' }}
-              onChange={(e) => setBulk(e.target.value === 'bulk')}
-            >
-              <option value="base">{material.unit}</option>
-              <option value="bulk">{material.unit === 'g' ? 'kg' : 'L'}</option>
-            </select>
-          </div>
+          <BulkQty id={`mp-qty-${material.id}`} unit={material.unit} value={qty} onChange={setQty} />
         </div>
         <div className="fld">
           <label className="lbl" htmlFor={`mp-cost-${material.id}`}>
@@ -2205,7 +2249,7 @@ function PurchaseLog({
           </div>
         ) : (
           log.map((p) => (
-            <div key={p.id} className="histitem">
+            <div key={p.id} id={`fix-${p.id}`} className="histitem">
               <span style={{ fontFamily: 'var(--mono)' }}>{money(p.costPerUnit)}</span>
               <span style={{ color: 'var(--txt-2)' }}>
                 per {material.unit} · {p.qty.toLocaleString()}
@@ -2226,10 +2270,121 @@ function PurchaseLog({
               >
                 remove
               </button>
+              <button
+                type="button"
+                className="linkbtn"
+                style={{ fontSize: 11, width: 'auto' }}
+                disabled={busy}
+                aria-expanded={fixId === p.id}
+                onClick={() => setFixId(fixId === p.id ? null : p.id)}
+              >
+                fix
+              </button>
               {p.note && <div className="histnote">{p.note}</div>}
+              {/* A kilo typed as a gram: a "spool" this small is almost
+                  always that, and it prices every later quote wrong. */}
+              {fixId !== p.id && looksLikeKiloAsGram(p) && (
+                <div className="hint" style={{ color: 'var(--warn)', marginTop: 2 }} data-testid={`purchase-suspect-${p.id}`}>
+                  {p.qty.toLocaleString()} {material.unit} for {money(p.totalCost)} is {money(p.costPerUnit)} a {material.unit}. Meant{' '}
+                  {p.qty.toLocaleString()} {bulkUnit(material.unit)}?{' '}
+                  <button
+                    type="button"
+                    className="linkbtn"
+                    style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }}
+                    disabled={busy}
+                    onClick={() =>
+                      void fix(p.id, {
+                        purchasedOn: p.purchasedOn,
+                        qty: p.qty * 1000,
+                        totalCost: p.totalCost,
+                        supplier: p.supplier,
+                        note: p.note,
+                      })
+                    }
+                  >
+                    Make it {p.qty.toLocaleString()} {bulkUnit(material.unit)}
+                  </button>
+                </div>
+              )}
+              {fixId === p.id && (
+                <FixPurchase
+                  purchase={p}
+                  unit={material.unit}
+                  money={money}
+                  busy={busy}
+                  onCancel={() => setFixId(null)}
+                  onSave={(input) => void fix(p.id, input)}
+                />
+              )}
             </div>
           ))
         )}
+      </div>
+    </div>
+  )
+}
+
+/** A filament purchase under 50 g, or resin under 50 mL: nobody buys a
+ *  spool that small, so it is a kilo typed as a gram. */
+function looksLikeKiloAsGram(p: { qty: number }): boolean {
+  return p.qty > 0 && p.qty < 50
+}
+
+/** Fix a purchase in place: the amount in kg (L), the price, date, note. */
+function FixPurchase({
+  purchase,
+  unit,
+  money,
+  busy,
+  onCancel,
+  onSave,
+}: {
+  purchase: MaterialPurchaseRow
+  unit: 'g' | 'ml'
+  money: (n: number) => string
+  busy: boolean
+  onCancel: () => void
+  onSave: (input: MaterialPurchaseInput) => void
+}) {
+  const [qty, setQty] = useState(String(purchase.qty / 1000))
+  const [cost, setCost] = useState(String(purchase.totalCost))
+  const [when, setWhen] = useState(purchase.purchasedOn)
+  const [note, setNote] = useState(purchase.note ?? '')
+  const base = toBase(qty)
+  const ok = Number.isFinite(base) && base > 0 && cost.trim() !== '' && Number(cost) >= 0 && !!when
+  return (
+    <div className="pane" style={{ marginTop: 6, width: '100%' }}>
+      <div className="btnrow" style={{ alignItems: 'flex-end', flexWrap: 'wrap', gap: 8 }}>
+        <div className="fld" style={{ margin: 0 }}>
+          <label className="lbl" htmlFor={`fx-qty-${purchase.id}`}>How much</label>
+          <BulkQty id={`fx-qty-${purchase.id}`} unit={unit} value={qty} onChange={setQty} />
+        </div>
+        <div className="fld" style={{ margin: 0 }}>
+          <label className="lbl" htmlFor={`fx-cost-${purchase.id}`}>Paid, all in</label>
+          <input id={`fx-cost-${purchase.id}`} type="number" min="0" step="0.01" value={cost} style={{ width: 100 }} onChange={(e) => setCost(e.target.value)} />
+        </div>
+        <div className="fld" style={{ margin: 0 }}>
+          <label className="lbl" htmlFor={`fx-when-${purchase.id}`}>When</label>
+          <input id={`fx-when-${purchase.id}`} type="date" value={when} onChange={(e) => setWhen(e.target.value)} />
+        </div>
+        <div className="fld" style={{ margin: 0, flex: 1, minWidth: 140 }}>
+          <label className="lbl" htmlFor={`fx-note-${purchase.id}`}>Note</label>
+          <input id={`fx-note-${purchase.id}`} value={note} onChange={(e) => setNote(e.target.value)} />
+        </div>
+        <button
+          type="button"
+          className="btn sm primary"
+          disabled={busy || !ok}
+          onClick={() => onSave({ purchasedOn: when, qty: base, totalCost: Number(cost), supplier: purchase.supplier, note: note.trim() || null })}
+        >
+          Save the fix
+        </button>
+        <button type="button" className="btn sm ghost" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+      <div className="hint" style={{ marginTop: 4 }}>
+        {ok ? `${money(Number(cost) / base)} per ${unit}. ` : ''}On hand moves by the difference, and what this material costs re-weighs.
       </div>
     </div>
   )
@@ -2258,7 +2413,6 @@ function NewMaterial({
   const [error, setError] = useState<string | null>(null)
   /** What is on the shelf today, in kg/L by default -- the way it is bought. */
   const [have, setHave] = useState('')
-  const [haveBig, setHaveBig] = useState(true)
 
   return (
     <div className="pane" style={{ marginTop: 10 }}>
@@ -2323,26 +2477,7 @@ function NewMaterial({
           <label className="lbl" htmlFor="nm-have">
             On the shelf now
           </label>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
-              id="nm-have"
-              type="number"
-              min="0"
-              step="any"
-              value={have}
-              placeholder="0"
-              onChange={(e) => setHave(e.target.value)}
-            />
-            <select
-              aria-label="Unit on the shelf"
-              value={haveBig ? 'big' : 'base'}
-              style={{ width: 'auto' }}
-              onChange={(e) => setHaveBig(e.target.value === 'big')}
-            >
-              <option value="big">{draft.unit === 'g' ? 'kg' : 'L'}</option>
-              <option value="base">{draft.unit}</option>
-            </select>
-          </div>
+          <BulkQty id="nm-have" unit={draft.unit} value={have} onChange={setHave} placeholder="0" />
         </div>
         <div className="fld">
           <label className="lbl" htmlFor="nm-reorder">
@@ -2378,7 +2513,7 @@ function NewMaterial({
             setError(null)
             saveMaterial(ctx.shop.id, {
               ...draft,
-              onHand: Math.max(0, (Number(have) || 0) * (haveBig ? 1000 : 1)),
+              onHand: Math.max(0, toBase(have) || 0),
             })
               .then(() => onSaved())
               .catch((e) => setError(e instanceof Error ? e.message : String(e)))

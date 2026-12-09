@@ -1299,6 +1299,32 @@ describe('data.local.ts against a real SQLite database', () => {
     expect(back.onHand).toBe(0)
   })
 
+  it('fixes a kilo typed as a gram in place: stock moves by the difference, the average re-weighs (CG, 9 Dec)', async () => {
+    const local = await import('./data.local')
+    const shopId = await local.setupShop(SETUP_PAYLOAD)
+    const ctx = await local.loadShopContext()
+    const id = ctx.materials[0].id
+    const wrong = await local.recordMaterialPurchase(shopId, id, ctx.profile.id, {
+      purchasedOn: '2026-10-07',
+      qty: 1,
+      totalCost: 16.9,
+      supplier: null,
+      note: 'Cherry Wood',
+    })
+    // Printed from since: 400 g has gone; a remove-and-relog would clamp.
+    await local.recordStockCount(shopId, id, ctx.profile.id, { countedOn: '2026-11-01', counted: 0, note: null })
+    let [m] = await local.listMaterials(shopId)
+    expect(m.avgCostPerUnit).toBeCloseTo(16.9, 6)
+
+    await local.updateMaterialPurchase(shopId, wrong, { purchasedOn: '2026-10-07', qty: 1000, totalCost: 16.9, supplier: null, note: 'Cherry Wood' })
+    ;[m] = await local.listMaterials(shopId)
+    expect(m.avgCostPerUnit).toBeCloseTo(0.0169, 8)
+    expect(m.onHand).toBe(999)
+    const [p] = await local.listMaterialPurchases(shopId, id)
+    expect([p.qty, p.totalCost, p.note]).toEqual([1000, 16.9, 'Cherry Wood'])
+    await expect(local.updateMaterialPurchase(shopId, wrong, { purchasedOn: '2026-10-07', qty: 0, totalCost: 1, supplier: null, note: null })).rejects.toThrow(/quantity/)
+  })
+
   it('creates and edits materials, and keeps archived ones visible on the materials screen', async () => {
     const local = await import('./data.local')
     const shopId = await local.setupShop(SETUP_PAYLOAD)

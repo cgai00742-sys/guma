@@ -19,6 +19,7 @@
 import { useState } from 'react'
 import { recordMaterialPurchase, recordStockCount } from '../lib/data'
 import { todayISO } from '../lib/dates'
+import BulkQty, { toBase } from './BulkQty'
 
 export default function AddStock({
   shopId,
@@ -33,16 +34,14 @@ export default function AddStock({
   onDone: (said: string) => void | Promise<void>
   compact?: boolean
 }) {
-  const big = material.unit === 'g' ? 'kg' : 'L'
   const [mode, setMode] = useState<'bought' | 'counted'>('bought')
   const [amount, setAmount] = useState('')
-  const [inBig, setInBig] = useState(true)
   const [paid, setPaid] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const base = Number(amount) * (inBig ? 1000 : 1)
-  const okAmount = amount.trim() !== '' && Number.isFinite(base) && (mode === 'counted' ? base >= 0 : base > 0)
+  const base = toBase(amount)
+  const okAmount = Number.isFinite(base) && (mode === 'counted' ? base >= 0 : base > 0)
   const okPaid = mode === 'counted' || (paid.trim() !== '' && Number(paid) >= 0)
   const id = `as-${material.id}`
 
@@ -88,26 +87,7 @@ export default function AddStock({
           <label className="lbl" htmlFor={`${id}-amount`}>
             {mode === 'bought' ? 'How much came in' : 'On the shelf now'}
           </label>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input
-              id={`${id}-amount`}
-              type="number"
-              min="0"
-              step="any"
-              value={amount}
-              style={{ width: 90 }}
-              onChange={(e) => setAmount(e.target.value)}
-            />
-            <select
-              aria-label="Unit"
-              value={inBig ? 'big' : 'base'}
-              style={{ width: 'auto' }}
-              onChange={(e) => setInBig(e.target.value === 'big')}
-            >
-              <option value="big">{big}</option>
-              <option value="base">{material.unit}</option>
-            </select>
-          </div>
+          <BulkQty id={`${id}-amount`} unit={material.unit} value={amount} onChange={setAmount} placeholder="1" />
         </div>
         {mode === 'bought' && (
           <div className="fld" style={{ margin: 0, minWidth: 120 }}>

@@ -1908,6 +1908,20 @@ export async function listMaterialPurchases(
   }))
 }
 
+/** See data.local.ts's updateMaterialPurchase. */
+export async function updateMaterialPurchase(shopId: string, purchaseId: string, input: MaterialPurchaseInput): Promise<void> {
+  const qty = Number(input.qty)
+  const cost = Number(input.totalCost)
+  if (!Number.isFinite(qty) || qty <= 0) throw new Error('A purchase needs a quantity greater than zero.')
+  if (!Number.isFinite(cost) || cost < 0) throw new Error('A purchase needs a cost of zero or more.')
+  const { error } = await supabase
+    .from('material_purchases')
+    .update({ purchased_on: input.purchasedOn, qty, total_cost: cost, supplier: input.supplier, note: input.note })
+    .eq('id', purchaseId)
+    .eq('shop_id', shopId)
+  if (error) throw error
+}
+
 /** See data.local.ts's deleteMaterialPurchase for why this one deletes
  *  where payments refund. */
 export async function deleteMaterialPurchase(shopId: string, purchaseId: string): Promise<void> {

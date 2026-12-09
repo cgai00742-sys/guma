@@ -440,6 +440,10 @@ export async function deleteMaterialPurchase(shopId: string, purchaseId: string)
   return (await backend()).deleteMaterialPurchase(shopId, purchaseId)
 }
 
+export async function updateMaterialPurchase(shopId: string, purchaseId: string, input: MaterialPurchaseInput): Promise<void> {
+  return (await backend()).updateMaterialPurchase(shopId, purchaseId, input)
+}
+
 export async function recordPrintRun(
   shopId: string,
   jobId: string,

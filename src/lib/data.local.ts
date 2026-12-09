@@ -2521,6 +2521,27 @@ export async function deleteMaterialPurchase(shopId: string, purchaseId: string)
   ])
 }
 
+/**
+ * Fix a purchase typed wrong -- the amount, the price, the date, the note.
+ * The stock trigger moves on hand by the difference (0051), and the
+ * weighted average re-reads every purchase, so both come right at once.
+ * Fixed in place rather than removed and logged again: a removal clamps at
+ * an empty shelf, which an edit of 1 g to 1,000 g on a shelf printed from
+ * since would get wrong.
+ */
+export async function updateMaterialPurchase(shopId: string, purchaseId: string, input: MaterialPurchaseInput): Promise<void> {
+  const qty = Number(input.qty)
+  const cost = Number(input.totalCost)
+  if (!Number.isFinite(qty) || qty <= 0) throw new Error('A purchase needs a quantity greater than zero.')
+  if (!Number.isFinite(cost) || cost < 0) throw new Error('A purchase needs a cost of zero or more.')
+  const d = await db()
+  await d.execute(
+    `update material_purchases set purchased_on = ?, qty = ?, total_cost = ?, supplier = ?, note = ?
+      where id = ? and shop_id = ?`,
+    [input.purchasedOn, qty, cost, input.supplier, input.note, purchaseId, shopId],
+  )
+}
+
 /* ------------------------------------------------------------------ */
 /* Build runs and work hours                                           */
 /* ------------------------------------------------------------------ */
