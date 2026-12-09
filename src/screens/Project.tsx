@@ -948,6 +948,23 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 value={facts.deliveryOn ?? ''}
                 onChange={(e) => void patch({ deliveryOn: e.target.value || null })}
               />
+              {/* The Mac's web view draws TODAY's date, greyed, in an empty
+                  date box -- so an unset handover date looked set (CG, 9 Dec:
+                  12/09/2026 on screen, nothing saved, gate still waiting). */}
+              {!facts.deliveryOn && (
+                <div className="hint" style={{ marginTop: 4, color: 'var(--warn)' }} data-testid="handover-date-unset">
+                  Not recorded yet — a date shown greyed in the box is only a placeholder.{' '}
+                  <button
+                    type="button"
+                    className="linkbtn"
+                    style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }}
+                    disabled={busy}
+                    onClick={() => void patch({ deliveryOn: todayISO() })}
+                  >
+                    It was today
+                  </button>
+                </div>
+              )}
             </div>
             <div className="fld">
               <label className="lbl" htmlFor="d-how">
