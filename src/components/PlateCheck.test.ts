@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pieceName, piecesSummary, plateRows, replacementCandidates } from './PlateCheck'
+import { pieceName, piecesSummary, plateRows, replacementCandidates, waitingToCheck } from './PlateCheck'
 import type { PartRow, PrintRunRow, SliceImportRow, SliceSectionRow } from '../lib/data.types'
 
 let id = 0
@@ -95,5 +95,19 @@ describe('the parts on a plate (CG, 25 Nov)', () => {
     const judged = part('lucha', 1, ['reprint'], [ev('a', [1], '2026-11-12T21:00'), ev('a', [1], '2026-11-13T09:00', 'reprint')])
     expect(plateRows([sec('lucha')], [judged], new Set(['a']), (r) => r)[0].copies.map((c) => c.before)).toEqual(['printed'])
   })
-})
 
+  it('names the piece the QC gate waits on, and the print it is checked on (CG, 9 Dec: 32" Anson)', () => {
+    // Failed on the Oct 30 plate, linked to the Nov 9 print, never passed:
+    // every plate looked green while the gate sat at 36 of 37.
+    const cross = part('Center Cross-Member v2', 1, ['printed'], [
+      ev('oct30', [1], '2026-11-25T07:18'),
+      ev('oct30', [1], '2026-11-28T00:54:09.234', 'reprint'),
+      ev('nov9', [1], '2026-11-28T00:54:09.241'),
+    ])
+    const done = part('Outrigger', 1, ['passed'], [ev('oct30', [1], '2026-11-25T07:18'), ev(null as never, [1], '2026-11-27T01:00', 'passed')])
+    expect(waitingToCheck([cross, done]).map((w) => [w.part.label, w.copy, w.runId])).toEqual([['Center Cross-Member v2', 1, 'nov9']])
+    // On the Nov 9 plate it is this plate's own piece, waiting for a Pass.
+    const onNov9 = plateRows([sec('Center Cross-Member v2')], [cross], new Set(['nov9']), (r) => r)
+    expect(onNov9.map((r) => [r.kind, r.copies.map((c) => c.state)])).toEqual([['mine', ['printed']]])
+  })
+})

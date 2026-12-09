@@ -28,7 +28,7 @@ import { toRateSet, type QuoteBuildInput, type ProjectActuals, type ProjectDetai
 import { fmtHours } from './duration'
 
 export interface VarianceLine {
-  key: 'material' | 'machine' | 'wear' | 'labour' | 'equipment' | 'hardware'
+  key: 'material' | 'machine' | 'wear' | 'labour' | 'equipment' | 'hardware' | 'delivery'
   label: string
   quoted: number
   /** null when nothing has been recorded for this line yet. */
@@ -81,12 +81,15 @@ const round2 = (n: number) => Math.round(n * 100) / 100
  * @param actuals the job_actuals row
  * @param rates   the rate set the quote was priced under, for labour rates
  * @param unit    'g' or 'ml', for the material detail line
+ * @param delivery what the handover cost the shop (0050), and how it went;
+ *                 null cost when nothing is recorded
  */
 export function compareToQuote(
   quoted: PricedQuote,
   actuals: ProjectActuals,
   rates: RateSet,
   unit: 'g' | 'ml' = 'g',
+  delivery: { cost: number | null; how: string | null } = { cost: null, how: null },
 ): Comparison {
   const anyRuns = actuals.runs > 0
   const anyWork = actuals.designHours + actuals.finishingHours + actuals.adminHours > 0
@@ -182,6 +185,20 @@ export function compareToQuote(
       pct: null,
       detail: 'Magnets, inserts and other pieces used',
     })
+  // Postage or a courier: paid out at the handover, so it comes off the
+  // margin like any other cost. The quote has no line for it, so a cost
+  // here is margin given away unless the price already carried it.
+  const shipCost = delivery.cost ?? 0
+  if (shipCost > 0)
+    lines.push({
+      key: 'delivery',
+      label: 'Delivery',
+      quoted: 0,
+      actual: round2(shipCost),
+      delta: null,
+      pct: null,
+      detail: delivery.how ? `${delivery.how}, paid at the handover` : 'Paid at the handover',
+    })
 
   for (const l of lines) {
     if (l.actual === null) continue
@@ -249,7 +266,10 @@ export function buildComparison(detail: ProjectDetail, ctx: PricingContext): Com
   const p = priceProjectQuote(detail, ctx)
   if (!p) return null
   try {
-    return compareToQuote(p.priced, detail.actuals, p.rates, p.unit)
+    return compareToQuote(p.priced, detail.actuals, p.rates, p.unit, {
+      cost: detail.facts.deliveryCost ?? null,
+      how: detail.facts.deliveryHow,
+    })
   } catch {
     return null
   }

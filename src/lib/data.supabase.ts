@@ -627,7 +627,7 @@ export async function listJobs(shopId: string): Promise<JobListRow[]> {
 
 const JOB_SELECT = `id, ref, title, brief, kind, created_at, updated_at, taken_in_at, phase, priority,
    asset_origin, poc, needed_by, window_from, window_locked, at_risk, over_ceiling, printer_id, archived_at, related_to, series_id,
-   delivery_on, delivery_how,
+   delivery_on, delivery_how, delivery_cost,
    clients!inner ( id, name, kind, contact, email, phone ),
    quotes ( id, version, status, total, design_billing, design_qty, revisions_incl, quantity,
             material_id, printer_id, units_per_part, print_hrs_part, finishing_hrs,
@@ -738,6 +738,7 @@ function factsFrom(
     },
     deliveryOn: r.delivery_on ?? null,
     deliveryHow: r.delivery_how ?? null,
+    deliveryCost: r.delivery_cost == null ? null : Number(r.delivery_cost),
     brief: r.brief ?? null,
     poc: r.poc ?? r.clients?.contact ?? null,
     quoteStatus: (quote?.status as QuoteStatus | undefined) ?? null,
@@ -751,7 +752,7 @@ function factsFrom(
     overpaid: Number(money?.overpaid ?? 0),
     lastActivityAt: events.length ? events.reduce((a, b) => (a > b ? a : b)) : null,
     minimumOrder,
-    actualCost: actualCostOf(acts, labour.designHourly, labour.finishingHourly),
+    actualCost: actualCostOf(acts, labour.designHourly, labour.finishingHourly) + Number(r.delivery_cost ?? 0),
     hasActuals:
       acts.runs > 0 || acts.designHours + acts.finishingHours + acts.adminHours > 0,
     actualRuns: acts.runs,
@@ -1502,6 +1503,7 @@ export async function updateProjectFields(
     atRisk: 'at_risk',
     deliveryOn: 'delivery_on',
     deliveryHow: 'delivery_how',
+    deliveryCost: 'delivery_cost',
     priority: 'priority',
     overCeiling: 'over_ceiling',
     printerId: 'printer_id',
@@ -1514,7 +1516,7 @@ export async function updateProjectFields(
   row.updated_at = new Date().toISOString()
   const { data: before, error: readErr } = await supabase
     .from('jobs')
-    .select('title, brief, poc, needed_by, window_from, window_locked, at_risk, delivery_on, delivery_how, priority, over_ceiling, printer_id')
+    .select('title, brief, poc, needed_by, window_from, window_locked, at_risk, delivery_on, delivery_how, delivery_cost, priority, over_ceiling, printer_id')
     .eq('id', jobId)
     .eq('shop_id', shopId)
     .single()

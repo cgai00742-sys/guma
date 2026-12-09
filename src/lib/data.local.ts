@@ -840,7 +840,7 @@ const JOB_LIST_SQL = `
          j.taken_in_at,
          j.phase, j.kind, j.priority, j.asset_origin, j.poc,
          j.needed_by, j.window_from, j.window_locked, j.at_risk, j.over_ceiling, j.printer_id,
-         j.delivery_on, j.delivery_how,
+         j.delivery_on, j.delivery_how, j.delivery_cost,
          c.id as client_id, c.name as client_name, c.kind as client_kind,
          c.contact as client_contact, c.email as client_email, c.phone as client_phone,
          q.id as quote_id, q.status as quote_status, q.total,
@@ -869,6 +869,7 @@ const JOB_LIST_SQL = `
            + coalesce(a.wear_cost, 0)
            + coalesce(a.equipment_cost, 0)
            + coalesce(a.hardware_cost, 0)
+           + coalesce(j.delivery_cost, 0)
            + coalesce(a.design_hours, 0) * coalesce(rc.design_hourly, 0)
            + (coalesce(a.finishing_hours, 0) + coalesce(a.admin_hours, 0))
              * coalesce(rc.finishing_hourly, 0) as actual_cost,
@@ -938,6 +939,7 @@ interface JobListSqlRow {
   printer_id: string | null
   delivery_on: string | null
   delivery_how: string | null
+  delivery_cost: number | null
   client_id: string
   client_name: string
   client_kind: string | null
@@ -996,6 +998,7 @@ function factsFrom(r: JobListSqlRow): ProjectFacts {
     wentAheadWithout: { accepted: r.skipped_accepted ?? null, deposit: r.skipped_deposit ?? null },
     deliveryOn: r.delivery_on,
     deliveryHow: r.delivery_how,
+    deliveryCost: r.delivery_cost == null ? null : Number(r.delivery_cost),
     brief: r.brief,
     // A project's own point of contact overrides the client's, but until
     // someone sets one the client's named contact IS the person to chase —
@@ -1905,6 +1908,7 @@ export async function updateProjectFields(
     atRisk: 'at_risk',
     deliveryOn: 'delivery_on',
     deliveryHow: 'delivery_how',
+    deliveryCost: 'delivery_cost',
     priority: 'priority',
     overCeiling: 'over_ceiling',
     printerId: 'printer_id',
@@ -1922,7 +1926,7 @@ export async function updateProjectFields(
   const d = await db()
   const [before] = await d.select<ProjectBefore[]>(
     `select title, brief, poc, needed_by, window_from, window_locked, at_risk,
-            delivery_on, delivery_how, priority, over_ceiling, printer_id
+            delivery_on, delivery_how, delivery_cost, priority, over_ceiling, printer_id
        from jobs where id = ? and shop_id = ?`,
     [jobId, shopId],
   )

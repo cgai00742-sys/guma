@@ -506,6 +506,9 @@ export interface ProjectFacts {
   /** ISO date it actually changed hands. */
   deliveryOn: string | null
   deliveryHow: string | null
+  /** What the handover cost the shop -- postage, a courier (0050). Null:
+   *  not recorded, which is not the same as free. Counted in actualCost. */
+  deliveryCost?: number | null
   brief: string | null
   poc: string | null
   quoteStatus: QuoteStatus | null
@@ -695,6 +698,7 @@ export interface ProjectFieldsInput {
   atRisk?: boolean
   deliveryOn?: string | null
   deliveryHow?: string | null
+  deliveryCost?: number | null
   priority?: JobPriority
   /** Only ever cleared from the screen (null); saveQuote sets it. */
   overCeiling?: string | null

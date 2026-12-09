@@ -39,7 +39,7 @@ import {
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectInbox } from '../components/ProjectInbox'
 import { PlatePictures, PrintPhotoLink, useRunPhotoRefs } from '../components/PrintPhotos'
-import { PlateCheck, piecesSummary } from '../components/PlateCheck'
+import { PlateCheck, piecesSummary, plateRows, waitingToCheck } from '../components/PlateCheck'
 import { importFixedFile } from '../lib/fixedFile'
 import {
   CLIENT_KIND_LABEL,
@@ -933,6 +933,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           <h4>Handover</h4>
           <span className={`secstat ${facts.deliveryOn ? 'ok' : ''}`}>
             {facts.deliveryOn ? `handed over ${facts.deliveryOn}` : 'not yet delivered'}
+            {facts.deliveryCost != null && facts.deliveryCost > 0 ? ` · cost you ${money(facts.deliveryCost)}` : ''}
           </span>
         </summary>
         <div className="pane" style={{ marginBottom: 0 }}>
@@ -966,6 +967,12 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
               </select>
             </div>
           </div>
+          <DeliveryCostField
+            key={String(facts.deliveryCost ?? '')}
+            value={facts.deliveryCost ?? null}
+            busy={busy}
+            onSave={(v) => void patch({ deliveryCost: v })}
+          />
           <div className="hint" style={{ marginTop: 0 }}>
             Recorded because it is the date every later argument is measured from — a warranty
             claim, a late-payment chase, a repeat order six months on.
@@ -1641,6 +1648,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 onToggle={(c) => void toggleGate(item, c)}
                 onNote={(t) => void saveGateNote(item, t)}
                 onSkip={(r) => void skipItem(item, r)}
+                extra={item.key === 'qc' && !item.checked && !item.skipped ? <QcWaiting detail={detail} onGo={() => fold.set('build', true)} /> : null}
               />
             ))}
             {/* The live stage's reason is already in the bar at the bottom,
@@ -4265,10 +4273,20 @@ function SliceRuns({
           return all.length ? [piecesSummary(all)] : []
         })()
         const latest = runs[0]
+        // Where pieces are passed here, "printed" in green read as done
+        // with a piece still unchecked on the plate (CG, 9 Dec: the 32"
+        // Anson's gate at 0 of 5, every plate green). Say what is left.
+        const toCheck =
+          latest?.outcome === 'success' && allowedStatuses(detail.phase, detail.facts.kind).includes('passed')
+            ? plateRows(s.sections, detail.parts, runIds, () => null).reduce((n, r) => n + r.copies.filter((c) => c.state === 'printed').length, 0)
+            : 0
+        const printed = runs.length > 1 ? `printed · ${runs.length} prints` : 'printed'
         const status = !latest
           ? { cls: '', text: 'not printed yet' }
           : latest.outcome === 'success'
-            ? { cls: 'ok', text: runs.length > 1 ? `printed · ${runs.length} prints` : 'printed' }
+            ? toCheck > 0
+              ? { cls: 'warn', text: `${printed} · ${toCheck} to check` }
+              : { cls: 'ok', text: printed }
             : { cls: 'crit', text: latest.outcome === 'failed' ? 'failed' : 'stopped part way' }
         return (
           <div className={`plate ${status.cls === 'ok' ? 'done' : ''}`.trim()} key={s.id} data-testid={`plate-${s.id}`} data-plate-ids={g.ids.join(' ')}>
@@ -4289,7 +4307,7 @@ function SliceRuns({
                 <span
                   className="chip"
                   data-testid={`plate-status-${s.id}`}
-                  style={{ color: status.cls === 'ok' ? 'var(--ok)' : status.cls === 'crit' ? 'var(--red)' : 'var(--txt-3)' }}
+                  style={{ color: status.cls === 'ok' ? 'var(--ok)' : status.cls === 'crit' ? 'var(--red)' : status.cls === 'warn' ? 'var(--warn)' : 'var(--txt-3)' }}
                 >
                   {status.text}
                 </span>
@@ -7021,12 +7039,15 @@ function GateRow({
   onToggle,
   onNote,
   onSkip,
+  extra = null,
 }: {
   item: ResolvedGateItem
   onToggle: (checked: boolean) => void
   onNote: (text: string) => void
   /** Skip with a reason, or null to take a skip back. */
   onSkip: (reason: string | null) => void
+  /** Under the fix line: the specifics, where the screen knows them. */
+  extra?: React.ReactNode
 }) {
   const id = `g-${item.key}`
   const [skipping, setSkipping] = useState(false)
@@ -7142,7 +7163,96 @@ function GateRow({
           {item.fix ?? `Clears on its own ${item.autoFrom ?? ''}`.trim()}
         </div>
       )}
+      {extra}
     </div>
+  )
+}
+
+/**
+ * What the handover cost the shop: postage, a courier, the fuel to drive it
+ * over (CG, 9 Dec). Blank is "not recorded", 0 is "free" -- they are
+ * different answers, and a blank must never read as a free delivery. Saved
+ * on leaving the field, like the gate notes. It counts in what the job
+ * cost, so the margin under Money moves with it.
+ */
+function DeliveryCostField({ value, busy, onSave }: { value: number | null; busy: boolean; onSave: (v: number | null) => void }) {
+  const [text, setText] = useState(value == null ? '' : String(value))
+  const [bad, setBad] = useState(false)
+  const save = () => {
+    const t = text.trim().replace(/^[^\d.-]+/, '')
+    const v = t === '' ? null : Number(t)
+    if (v !== null && (!Number.isFinite(v) || v < 0)) return setBad(true)
+    setBad(false)
+    const next = v === null ? null : Math.round(v * 100) / 100
+    if (next !== value) onSave(next)
+  }
+  return (
+    <div className="fld" style={{ maxWidth: 260 }}>
+      <label className="lbl" htmlFor="d-cost">
+        What the delivery cost you
+      </label>
+      <input
+        id="d-cost"
+        inputMode="decimal"
+        value={text}
+        disabled={busy}
+        placeholder="postage, courier — blank if not known"
+        aria-invalid={bad || undefined}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') save()
+        }}
+      />
+      <div className="hint" style={{ marginTop: 4, color: bad ? 'var(--red)' : undefined }}>
+        {bad ? 'A number, 0 or more.' : 'Counts in what this job cost you, and comes off the margin. 0 if it was free.'}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The pieces the QC item is waiting on, by name, each with the print it is
+ * checked on and a way there. "36 of 37 passed" with every plate green
+ * left the one waiting piece to be hunted for (CG, 9 Dec, 32" Anson).
+ */
+function QcWaiting({ detail, onGo }: { detail: ProjectDetail; onGo: () => void }) {
+  const waiting = waitingToCheck(detail.parts)
+  if (!waiting.length) return null
+  const many = (p: PartRow) => waiting.filter((w) => w.part.id === p.id).length > 1
+  return (
+    <ul className="hint" style={{ paddingLeft: 40, marginTop: 2, color: 'var(--warn)' }} data-testid="qc-waiting">
+      {waiting.slice(0, 8).map((w) => {
+        const run = w.runId ? detail.runs.find((r) => r.id === w.runId) : null
+        const slice = run?.sliceImportId ?? null
+        return (
+          <li key={`${w.part.id}:${w.copy}`}>
+            {w.part.label}
+            {many(w.part) ? ` · copy ${w.copy}` : ''} — printed, not passed yet
+            {run?.startedAt ? ` (the ${run.startedAt.slice(0, 10)} print)` : ''}
+            {slice && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="linkbtn"
+                  style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }}
+                  onClick={() => {
+                    onGo()
+                    requestAnimationFrame(() =>
+                      document.querySelector(`[data-plate-ids~="${slice}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                    )
+                  }}
+                >
+                  go to its plate ↓
+                </button>
+              </>
+            )}
+          </li>
+        )
+      })}
+      {waiting.length > 8 && <li>and {waiting.length - 8} more</li>}
+    </ul>
   )
 }
 

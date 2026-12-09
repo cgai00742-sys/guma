@@ -17,6 +17,7 @@ export interface ProjectBefore {
   at_risk: boolean | number | null
   delivery_on: string | null
   delivery_how: string | null
+  delivery_cost?: number | null
   priority: string | null
   over_ceiling?: string | null
   printer_id?: string | null
@@ -51,6 +52,9 @@ export function describeProjectEdits(
     out.push(`Delivery date: ${shown(before.delivery_on)} → ${shown(norm(fields.deliveryOn))}.`)
   if (changed('deliveryHow', 'delivery_how'))
     out.push(`Delivery: ${shown(before.delivery_how)} → ${shown(norm(fields.deliveryHow))}.`)
+  // A number, so norm() (which reads numbers as flags) is not used here.
+  if ('deliveryCost' in fields && (fields.deliveryCost ?? null) !== (before.delivery_cost == null ? null : Number(before.delivery_cost)))
+    out.push(`Delivery cost: ${shown(before.delivery_cost ?? null)} → ${shown(fields.deliveryCost ?? null)}.`)
   if (changed('priority', 'priority'))
     out.push(`Priority: ${shown(before.priority)} → ${shown(fields.priority ?? null)}.`)
   if (changed('overCeiling', 'over_ceiling'))

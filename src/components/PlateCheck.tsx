@@ -119,6 +119,20 @@ export function plateRows(
 }
 
 /**
+ * Every copy printed but not yet passed or failed, with the print it now
+ * belongs to -- so the QC gate can name the piece and the plate it is
+ * checked on (CG, 9 Dec: the 32" Anson sat at 0 of 5 with every plate
+ * green, the one waiting piece a linked replacement on another plate).
+ */
+export function waitingToCheck(parts: PartRow[]): { part: PartRow; copy: number; runId: string | null }[] {
+  return parts.flatMap((p) => {
+    const states = statesOf(p)
+    const runs = copyRuns(p)
+    return states.flatMap((st, i) => (st === 'printed' ? [{ part: p, copy: i + 1, runId: runs.get(i + 1) ?? null }] : []))
+  })
+}
+
+/**
  * Which print each copy (1-based) belongs to now: the one that made it
  * LAST -- or, failed on a named print, that one (an undone replacement goes
  * back there).

@@ -1579,6 +1579,25 @@ describe('data.local.ts against a real SQLite database', () => {
     expect(cmp.actualMargin!).toBeLessThan(cmp.quotedMargin)
     expect(cmp.netRevenue).toBeCloseTo(q.total - q.tax, 6)
     expect(cmp.actualCost!).toBeGreaterThan(cmp.quotedCost)
+
+    // The courier (CG, 9 Dec): blank is not free, and a cost paid at the
+    // handover counts in the facts and comes off the margin, both backends' way.
+    expect(d.facts.deliveryCost).toBeNull()
+    const before = d.facts.actualCost
+    await local.updateProjectFields(shopId, saved.jobId, { deliveryCost: 18.5, deliveryHow: 'Courier' }, ctx.profile.id)
+    d = await local.loadProjectDetail(shopId, saved.jobId)
+    expect(d.facts.deliveryCost).toBe(18.5)
+    expect(d.facts.actualCost).toBeCloseTo(before + 18.5, 6)
+    expect(d.events.some((e) => (e.body ?? '').includes('Delivery cost: nothing → 18.5'))).toBe(true)
+    const shipped = compareToQuote(q, d.actuals, rates, 'g', { cost: d.facts.deliveryCost ?? null, how: d.facts.deliveryHow })
+    const ship = shipped.lines.find((l) => l.key === 'delivery')!
+    expect([ship.quoted, ship.actual, ship.detail]).toEqual([0, 18.5, 'Courier, paid at the handover'])
+    expect(shipped.actualMargin!).toBeCloseTo(cmp.actualMargin! - 18.5, 6)
+    // Recorded as free: no line, and nothing comes off.
+    await local.updateProjectFields(shopId, saved.jobId, { deliveryCost: 0 }, ctx.profile.id)
+    d = await local.loadProjectDetail(shopId, saved.jobId)
+    expect(d.facts.deliveryCost).toBe(0)
+    expect(compareToQuote(q, d.actuals, rates, 'g', { cost: 0, how: null }).lines.some((l) => l.key === 'delivery')).toBe(false)
   })
 
   it('flags a project that has cost more than it earns', async () => {
