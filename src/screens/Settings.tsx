@@ -31,6 +31,8 @@ import {
   setPrinterRetired,
   deletePrinter,
   listMaterials,
+  listMaterialRuns,
+  listSpools,
   listStockHolds,
   saveMaterial,
   recordMaterialPurchase,
@@ -67,9 +69,10 @@ import { Flash, SaveButton, useFlash, useSaver } from '../components/Saving'
 import SearchField from '../components/SearchField'
 import { asSearchItem } from '../lib/searchItems'
 import { filterBy } from '../lib/search'
-import type { StockHoldRow } from '../lib/data.types'
+import type { MaterialRunAt, SpoolRow, StockHoldRow } from '../lib/data.types'
 import AddStock from '../components/AddStock'
-import SpoolLog from '../components/SpoolLog'
+import { MaterialSpools, SpoolFlagsNote } from '../components/SpoolLog'
+import { nextSpoolNumber, spoolFlags } from '../lib/spools'
 import { useRowAnchor } from '../lib/rowAnchor'
 import FieldGuide, { benchmarkGroup, makeBenchmarkFormatter } from '../components/FieldGuide'
 import { benchmarksFor, hasLocalRates, ratedCurrencies } from '../lib/benchmarks'
@@ -1532,13 +1535,30 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
   /** The row with "Add stock" open under it. */
   const [stockingId, setStockingId] = useState<string | null>(null)
   const [stocked, setStocked] = useState<string | null>(null)
+  /** + add stock opened straight to "I opened a spool" (from a flag). */
+  const [stockMode, setStockMode] = useState<'bought' | 'opened'>('bought')
+  /** Opened spools and prints by material, for the spool log's flags. */
+  const [spools, setSpools] = useState<SpoolRow[]>([])
+  const [runs, setRuns] = useState<MaterialRunAt[]>([])
   const reload = () =>
-    Promise.all([listMaterials(ctx.shop.id), listStockHolds(ctx.shop.id)])
-      .then(([m, h]) => {
-        setRows(m)
-        setHolds(h)
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+    Promise.all([
+      Promise.all([listMaterials(ctx.shop.id), listStockHolds(ctx.shop.id)])
+        .then(([m, h]) => {
+          setRows(m)
+          setHolds(h)
+        })
+        .catch((e) => setError(e instanceof Error ? e.message : String(e))),
+      // The spool log is a hint: if it cannot load, materials still work.
+      Promise.resolve()
+        .then(() => Promise.all([listSpools(ctx.shop.id), listMaterialRuns(ctx.shop.id)]))
+        .then(
+          ([sp, r]) => {
+            setSpools(Array.isArray(sp) ? sp : [])
+            setRuns(Array.isArray(r) ? r : [])
+          },
+          () => {},
+        ),
+    ])
 
   useEffect(() => {
     void reload()
@@ -1600,6 +1620,8 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
 
   const measured = rows.filter((r) => r.costBasis === 'purchases').length
   const shown = filterBy(rows, query, asSearchItem.material)
+  const flags = spoolFlags(spools, runs)
+  const spoolNext = nextSpoolNumber(spools)
 
   return (
     <>
@@ -1624,6 +1646,16 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
           at Scheduled still counts as on hand, but not as free.
         </div>
       </div>
+
+      <SpoolFlagsNote
+        flags={flags}
+        nameOf={(id) => rows.find((r) => r.id === id)?.name ?? 'A material'}
+        locale={ctx.shop.locale || osLocale()}
+        onLog={(id) => {
+          setStockMode('opened')
+          setStockingId(id)
+        }}
+      />
 
       {rows.length > 3 && (
         <SearchField
@@ -1674,6 +1706,10 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
                     <div className="pmeta" style={{ paddingLeft: 20 }}>
                       {m.kind}
                       {m.archived ? ' · archived' : ''}
+                      {(() => {
+                        const mine = spools.filter((sp) => sp.materialId === m.id && !sp.emptiedOn).map((sp) => sp.number).sort((a, b) => a - b)
+                        return mine.length ? ` · open spool${mine.length === 1 ? '' : 's'} ${mine.map((n) => `#${n}`).join(' ')}` : ''
+                      })()}
                     </div>
                   </td>
                   <td style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>{m.unit}</td>
@@ -1719,7 +1755,10 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
                         className="linkbtn"
                         style={{ width: 'auto', fontSize: 11 }}
                         aria-label={`Add stock of ${m.name}`}
-                        onClick={() => setStockingId(stockingId === m.id ? null : m.id)}
+                        onClick={() => {
+                          setStockMode('bought')
+                          setStockingId(stockingId === m.id ? null : m.id)
+                        }}
                       >
                         {stockingId === m.id ? 'close' : '+ add stock'}
                       </button>
@@ -1786,6 +1825,8 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
                         shopId={ctx.shop.id}
                         actorId={ctx.profile.id}
                         material={m}
+                        spoolNext={spoolNext}
+                        initialMode={stockMode}
                         onDone={async (said) => {
                           setStocked(said)
                           setStockingId(null)
@@ -1806,6 +1847,14 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
                         onChanged={async () => {
                           await reload()
                           onSaved()
+                        }}
+                      />
+                      <MaterialSpools
+                        shopId={ctx.shop.id}
+                        locale={ctx.shop.locale || osLocale()}
+                        spools={spools.filter((sp) => sp.materialId === m.id)}
+                        onChanged={async () => {
+                          await reload()
                         }}
                       />
                     </td>
@@ -1838,7 +1887,6 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
         </button>
       )}
 
-      <SpoolLog ctx={ctx} materials={rows} />
     </>
   )
 }

@@ -39,7 +39,7 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
   // Prints from the printer nobody has said came off yet (the Inbox at the
   // top of Projects). Something to address, so it is said here too.
   const waitingPrints = useWaitingPrints(ctx)
-  // Spools opened and never logged (Settings → Materials → Opened spools).
+  // Spools opened and never logged (Settings → Materials, + add stock).
   const spoolFlags = useSpoolFlags(ctx)
   const [materials, setMaterials] = useState<MaterialRow[] | null>(null)
   const [shelf, setShelf] = useState<ProductRow[] | null>(null)
@@ -348,7 +348,7 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
                   </div>
                 ))}
                 <div className="hint">
-                  <Link to="/settings?tab=materials">Log it under Settings → Materials → Opened spools</Link>
+                  <Link to="/settings?tab=materials">Log it in Settings → Materials, under + add stock</Link>
                 </div>
               </div>
             )}
