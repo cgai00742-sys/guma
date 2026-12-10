@@ -2,7 +2,7 @@
  * Save as PDF, and Print… beside it, for a printable document's toolbar.
  * Hidden from the page itself by the document's .no-print rule.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { printDoc, savePdf, savesDirectly } from '../lib/printDoc'
 
 const BTN = {
@@ -14,10 +14,21 @@ const BTN = {
   fontFamily: 'system-ui,-apple-system,sans-serif',
 } as const
 
+/** @param name the file name and PDF title, without .pdf: "32 Inch Anson Model – Closeout" */
 export default function PdfButtons({ name }: { name: string }) {
   const [said, setSaid] = useState<{ text: string; ok: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
   const direct = savesDirectly()
+  // The page title is what the PDF carries as its Title, and what a
+  // browser offers as the file name: the project's name, not "Guma" (CG,
+  // 10 Dec). Put back on the way out.
+  useEffect(() => {
+    const was = document.title
+    document.title = name
+    return () => {
+      document.title = was
+    }
+  }, [name])
   return (
     <>
       {direct && (

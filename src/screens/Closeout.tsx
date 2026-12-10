@@ -23,6 +23,7 @@
  * route is mounted for the same reason it is there — this is a document on
  * white, not a screen of a dark-surface app.
  */
+import { failureLine, failureSummary } from '../lib/failures'
 import PdfButtons from '../components/PdfButtons'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
@@ -142,7 +143,7 @@ export default function Closeout() {
         >
           {showCosts ? (detail.facts.kind === 'inhouse' ? 'Hide costs' : 'Hide costs (client copy)') : 'Show costs'}
         </button>
-        <PdfButtons name={`${detail.ref} Closeout${showCosts || detail.facts.kind === 'inhouse' ? '' : ' (client copy)'}`} />
+        <PdfButtons name={`${detail.title} – ${detail.facts.kind === 'inhouse' ? 'Summary' : 'Closeout'}${showCosts || detail.facts.kind === 'inhouse' ? '' : ' (client copy)'}`} />
       </div>
 
       <CloseoutDocument ctx={ctx} detail={detail} showCosts={showCosts} />
@@ -229,7 +230,7 @@ export function CloseoutDocument({
                 ? `${a.materialUnits.toLocaleString()} ${detail.runs.find((r) => r.unit)?.unit ?? 'g'}`
                 : '—'
             }
-            sub={a.failedUnits > 0 ? `${a.failedUnits.toLocaleString()} into failed runs` : 'no failures'}
+            sub={failureLine(failureSummary(detail.runs, detail.parts), detail.runs.find((r) => r.unit)?.unit ?? 'g')}
           />
           <Fact
             label="Hours worked"

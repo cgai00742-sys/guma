@@ -218,7 +218,7 @@ export function QuoteDocument({ row }: { row: any }) {
         >
           ← Back to the project
         </Link>
-        <PdfButtons name={`${row.jobs?.ref ?? 'Quote'} Quote${row.version ? ` v${row.version}` : ''}`} />
+        <PdfButtons name={`${row.jobs?.title ?? row.jobs?.ref ?? 'Guma'} – Quote${row.version ? ` v${row.version}` : ''}`} />
       </div>
       <doc-page size={paperFor(shop)} margin="0.7in">
       {/* ------------------------------------------------- repeating header */}
