@@ -23,7 +23,7 @@
  * route is mounted for the same reason it is there — this is a document on
  * white, not a screen of a dark-surface app.
  */
-import { printDoc } from '../lib/printDoc'
+import PdfButtons from '../components/PdfButtons'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { PHASE_LABEL, phaseLabel } from '../lib/gates'
@@ -142,22 +142,7 @@ export default function Closeout() {
         >
           {showCosts ? (detail.facts.kind === 'inhouse' ? 'Hide costs' : 'Hide costs (client copy)') : 'Show costs'}
         </button>
-        <button
-          type="button"
-          onClick={() => void printDoc()}
-          style={{
-            height: 30,
-            padding: '0 12px',
-            fontSize: 12,
-            borderRadius: 6,
-            border: `1px solid ${INK}`,
-            color: '#fff',
-            background: INK,
-            cursor: 'pointer',
-          }}
-        >
-          Save as PDF
-        </button>
+        <PdfButtons name={`${detail.ref} Closeout${showCosts || detail.facts.kind === 'inhouse' ? '' : ' (client copy)'}`} />
       </div>
 
       <CloseoutDocument ctx={ctx} detail={detail} showCosts={showCosts} />

@@ -1,3 +1,5 @@
+mod save_pdf;
+
 /// Every migration, in order. A function rather than a value because the
 /// plugin takes the list by value, once per database file, and there are
 /// two files -- see `run()`.
@@ -342,6 +344,7 @@ pub fn run() {
         .add_migrations("sqlite:guma-demo.db", migrations())
         .build(),
     )
+    .invoke_handler(tauri::generate_handler![save_pdf::save_pdf])
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(

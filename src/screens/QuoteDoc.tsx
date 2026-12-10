@@ -10,7 +10,7 @@
  * card, so reprinting a quote a client already holds can never change a number
  * on it.
  */
-import { printDoc } from '../lib/printDoc'
+import PdfButtons from '../components/PdfButtons'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { listQuoteBuilds, loadQuoteForPrint, type QuoteBuildRow } from '../lib/data'
@@ -218,25 +218,7 @@ export function QuoteDocument({ row }: { row: any }) {
         >
           ← Back to the project
         </Link>
-        <button
-          type="button"
-          onClick={() => void printDoc()}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            height: 30,
-            padding: '0 12px',
-            fontSize: 12,
-            fontWeight: 600,
-            color: '#fff',
-            background: '#16222E',
-            border: '1px solid #16222E',
-            borderRadius: 6,
-            cursor: 'pointer',
-          }}
-        >
-          Save as PDF
-        </button>
+        <PdfButtons name={`${row.jobs?.ref ?? 'Quote'} Quote${row.version ? ` v${row.version}` : ''}`} />
       </div>
       <doc-page size={paperFor(shop)} margin="0.7in">
       {/* ------------------------------------------------- repeating header */}
