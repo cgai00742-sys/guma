@@ -26,6 +26,8 @@ import type { FrozenPrice } from './draftQuote'
 import { matchShelfPhotos as pickShelfPhotos, type PhotoProduct, type PhotoHave, type PhotoBatch, type PhotoItem, type PhotoAssembly, type PhotoImport, type PhotoSection } from './shelfPhotos'
 import { describePartEdit, describeProjectEdits, type ProjectBefore } from './edits'
 import Database from '@tauri-apps/plugin-sql'
+import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
+import { spoolSaveError, validateSpool } from './spools'
 import { round2, type MaterialRef, type PrinterRef } from './pricing'
 import { feeFor } from './selling'
 import { changeCopies, copyList, countsOf, describeCopiesChange, movable, moveStates, plateCopies, queuedCopies, movedCopies, planMerge, renumberCopies, setStates, statesOf, statusOf } from './copies'
@@ -2540,6 +2542,108 @@ export async function updateMaterialPurchase(shopId: string, purchaseId: string,
       where id = ? and shop_id = ?`,
     [input.purchasedOn, qty, cost, input.supplier, input.note, purchaseId, shopId],
   )
+}
+
+/* ------------------------------------------------------------------ */
+/* The spool log (0052)                                                */
+/* ------------------------------------------------------------------ */
+
+export async function listSpools(shopId: string): Promise<SpoolRow[]> {
+  const d = await db()
+  const rows = await d.select<
+    {
+      id: string
+      number: number
+      material_id: string
+      material_name: string | null
+      swatch: string | null
+      opened_on: string
+      emptied_on: string | null
+      note: string | null
+      has_photo: number
+      created_at: string
+    }[]
+  >(
+    `select s.id, s.number, s.material_id, m.name as material_name, m.swatch,
+            s.opened_on, s.emptied_on, s.note, (s.photo is not null) as has_photo, s.created_at
+       from spools s
+       left join materials m on m.id = s.material_id
+      where s.shop_id = ?
+      order by s.number desc`,
+    [shopId],
+  )
+  return rows.map((r) => ({
+    id: r.id,
+    number: Number(r.number),
+    materialId: r.material_id,
+    materialName: r.material_name ?? 'Unknown material',
+    swatch: r.swatch ?? '#999999',
+    openedOn: r.opened_on,
+    emptiedOn: r.emptied_on,
+    note: r.note,
+    hasPhoto: Boolean(Number(r.has_photo)),
+    createdAt: r.created_at,
+  }))
+}
+
+/** Log a spool that was just opened (or one opened before the log began). */
+export async function openSpool(shopId: string, input: SpoolInput): Promise<string> {
+  validateSpool(input)
+  if (input.photo) checkPhotoData(input.photo)
+  const d = await db()
+  const id = crypto.randomUUID()
+  try {
+    await d.execute(
+      `insert into spools (id, shop_id, number, material_id, opened_on, note, photo) values (?, ?, ?, ?, ?, ?, ?)`,
+      [id, shopId, input.number, input.materialId, input.openedOn, input.note, input.photo ?? null],
+    )
+  } catch (e) {
+    throw spoolSaveError(e, input.number)
+  }
+  return id
+}
+
+/** Fix a spool logged wrong. A photo left out of the input is kept. */
+export async function updateSpool(shopId: string, spoolId: string, input: SpoolInput): Promise<void> {
+  validateSpool(input)
+  if (input.photo) checkPhotoData(input.photo)
+  const d = await db()
+  try {
+    await d.execute(
+      `update spools set number = ?, material_id = ?, opened_on = ?, note = ?${input.photo !== undefined ? ', photo = ?' : ''}
+        where id = ? and shop_id = ?`,
+      input.photo !== undefined
+        ? [input.number, input.materialId, input.openedOn, input.note, input.photo, spoolId, shopId]
+        : [input.number, input.materialId, input.openedOn, input.note, spoolId, shopId],
+    )
+  } catch (e) {
+    throw spoolSaveError(e, input.number)
+  }
+}
+
+/** Finished (a date), or back in use (null). */
+export async function setSpoolEmptied(shopId: string, spoolId: string, emptiedOn: string | null): Promise<void> {
+  const d = await db()
+  await d.execute(`update spools set emptied_on = ? where id = ? and shop_id = ?`, [emptiedOn, spoolId, shopId])
+}
+
+export async function getSpoolPhoto(shopId: string, spoolId: string): Promise<string | null> {
+  const d = await db()
+  const rows = await d.select<{ photo: string | null }[]>(`select photo from spools where id = ? and shop_id = ?`, [spoolId, shopId])
+  return rows[0]?.photo ?? null
+}
+
+/** Every print against a material, for the spool log's check (spools.ts
+ *  keeps only those since the log began). */
+export async function listMaterialRuns(shopId: string): Promise<MaterialRunAt[]> {
+  const d = await db()
+  const rows = await d.select<{ material_id: string; at: string }[]>(
+    `select material_id, coalesce(ended_at, started_at) as at
+       from print_runs
+      where shop_id = ? and material_id is not null and coalesce(ended_at, started_at) is not null`,
+    [shopId],
+  )
+  return rows.map((r) => ({ materialId: r.material_id, at: r.at }))
 }
 
 /* ------------------------------------------------------------------ */

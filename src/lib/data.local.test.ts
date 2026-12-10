@@ -1325,6 +1325,47 @@ describe('data.local.ts against a real SQLite database', () => {
     await expect(local.updateMaterialPurchase(shopId, wrong, { purchasedOn: '2026-10-07', qty: 0, totalCost: 1, supplier: null, note: null })).rejects.toThrow(/quantity/)
   })
 
+  it('logs opened spools: numbers are unique, a fix keeps the photo, emptied and back (CG, 10 Dec)', async () => {
+    const local = await import('./data.local')
+    const shopId = await local.setupShop(SETUP_PAYLOAD)
+    const ctx = await local.loadShopContext()
+    const { saved } = await seedProject(local, shopId)
+    const mat = ctx.materials[0].id
+    const photo = 'data:image/jpeg;base64,AAAA'
+
+    const a = await local.openSpool(shopId, { number: 1, materialId: mat, openedOn: '2026-12-10', note: 'Hatsa T1', photo })
+    await local.openSpool(shopId, { number: 3, materialId: mat, openedOn: '2026-12-10', note: null })
+    await expect(local.openSpool(shopId, { number: 3, materialId: mat, openedOn: '2026-12-10', note: null })).rejects.toThrow(/#3 is already logged/)
+    await expect(local.openSpool(shopId, { number: 0, materialId: mat, openedOn: '2026-12-10', note: null })).rejects.toThrow(/whole number/)
+
+    let spools = await local.listSpools(shopId)
+    expect(spools.map((s) => s.number)).toEqual([3, 1])
+    expect(spools[1]).toMatchObject({ materialName: ctx.materials[0].name, hasPhoto: true, note: 'Hatsa T1', emptiedOn: null })
+    expect(spools[0].hasPhoto).toBe(false)
+
+    await local.updateSpool(shopId, a, { number: 2, materialId: mat, openedOn: '2026-12-09', note: null })
+    expect(await local.getSpoolPhoto(shopId, a)).toBe(photo)
+    await local.setSpoolEmptied(shopId, a, '2026-12-11')
+    spools = await local.listSpools(shopId)
+    expect(spools.find((s) => s.id === a)).toMatchObject({ number: 2, openedOn: '2026-12-09', emptiedOn: '2026-12-11' })
+    await local.setSpoolEmptied(shopId, a, null)
+    expect((await local.listSpools(shopId)).find((s) => s.id === a)!.emptiedOn).toBeNull()
+
+    await local.recordPrintRun(shopId, saved.jobId, ctx.profile.id, {
+      printerId: ctx.printers[0].id,
+      materialId: mat,
+      unitsUsed: 40,
+      hours: 2,
+      outcome: 'success',
+      failureReason: null,
+      note: null,
+      startedAt: '2026-12-10T09:00:00Z',
+    })
+    const runs = await local.listMaterialRuns(shopId)
+    expect(runs).toHaveLength(1)
+    expect(runs[0].materialId).toBe(mat)
+  })
+
   it('creates and edits materials, and keeps archived ones visible on the materials screen', async () => {
     const local = await import('./data.local')
     const shopId = await local.setupShop(SETUP_PAYLOAD)

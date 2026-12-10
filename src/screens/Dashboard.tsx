@@ -29,6 +29,8 @@ import { osCurrency, osLocale } from '../lib/locale'
 import { flagsFor } from '../lib/gates'
 import { planFor } from '../lib/setupPlan'
 import { useWaitingPrints } from '../components/PrintsToCheck'
+import { unloggedLine, useSpoolFlags } from '../components/SpoolLog'
+import { listNumbers } from '../lib/spools'
 import { daysBetweenLocal } from '../lib/dates'
 import { fmtHours } from '../lib/duration'
 
@@ -37,6 +39,8 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
   // Prints from the printer nobody has said came off yet (the Inbox at the
   // top of Projects). Something to address, so it is said here too.
   const waitingPrints = useWaitingPrints(ctx)
+  // Spools opened and never logged (Settings → Materials → Opened spools).
+  const spoolFlags = useSpoolFlags(ctx)
   const [materials, setMaterials] = useState<MaterialRow[] | null>(null)
   const [shelf, setShelf] = useState<ProductRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -331,6 +335,21 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
                 ) : (
                   'Nothing at or below its reorder point.'
                 )}
+              </div>
+            )}
+            {spoolFlags && spoolFlags.count > 0 && (
+              <div data-testid="dash-spool-flags" style={{ margin: '6px 0' }}>
+                {spoolFlags.skipped.length > 0 && (
+                  <Row label={`Spool ${listNumbers(spoolFlags.skipped)} not logged`} value="find and add" tone="warn" />
+                )}
+                {spoolFlags.unlogged.map((u) => (
+                  <div key={u.materialId} className="hint" style={{ color: 'var(--warn)', marginTop: 2 }}>
+                    {unloggedLine(u, materials?.find((m) => m.id === u.materialId)?.name ?? 'A material', ctx.shop.locale || osLocale())}.
+                  </div>
+                ))}
+                <div className="hint">
+                  <Link to="/settings?tab=materials">Log it under Settings → Materials → Opened spools</Link>
+                </div>
               </div>
             )}
             <Row label="Value on hand" value={s.stockValue > 0 ? money(s.stockValue) : 'not priced yet'} />

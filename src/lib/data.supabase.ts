@@ -14,6 +14,8 @@ import { checkInDue, cleanPerson, findPerson, type PersonInput } from './people'
 import type { FrozenPrice } from './draftQuote'
 import { describePartEdit, describeProjectEdits, type ProjectBefore } from './edits'
 import { supabase } from './supabase'
+import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
+import { spoolSaveError, validateSpool } from './spools'
 import { round2, type MaterialRef, type PrinterRef } from './pricing'
 import { feeFor } from './selling'
 import type { EquipmentInput, EquipmentRow, EquipmentUseInput, HardwareInput, HardwareRow, HardwareUseInput, HardwareUseRow, JobExtras } from './data.types'
@@ -1906,6 +1908,84 @@ export async function listMaterialPurchases(
     note: r.note ?? null,
     recordedBy: r.profiles?.full_name ?? null,
   }))
+}
+
+/* ---- the spool log (0055) -- see data.local.ts ---------------------- */
+
+export async function listSpools(shopId: string): Promise<SpoolRow[]> {
+  const { data, error } = await supabase
+    .from('spools')
+    .select('id, number, material_id, opened_on, emptied_on, note, created_at, materials(name, swatch)')
+    .eq('shop_id', shopId)
+    .order('number', { ascending: false })
+  if (error) throw error
+  // The photo column is left out of the list; ask which rows have one.
+  const { data: withPhoto, error: e2 } = await supabase.from('spools').select('id').eq('shop_id', shopId).not('photo', 'is', null)
+  if (e2) throw e2
+  const has = new Set((withPhoto ?? []).map((r) => (r as { id: string }).id))
+  return (data ?? []).map((r) => {
+    const row = r as unknown as {
+      id: string; number: number; material_id: string; opened_on: string; emptied_on: string | null
+      note: string | null; created_at: string; materials: { name: string; swatch: string } | null
+    }
+    return {
+      id: row.id,
+      number: Number(row.number),
+      materialId: row.material_id,
+      materialName: row.materials?.name ?? 'Unknown material',
+      swatch: row.materials?.swatch ?? '#999999',
+      openedOn: row.opened_on,
+      emptiedOn: row.emptied_on,
+      note: row.note,
+      hasPhoto: has.has(row.id),
+      createdAt: row.created_at,
+    }
+  })
+}
+
+export async function openSpool(shopId: string, input: SpoolInput): Promise<string> {
+  validateSpool(input)
+  if (input.photo) checkPhotoData(input.photo)
+  const { data, error } = await supabase
+    .from('spools')
+    .insert({ shop_id: shopId, number: input.number, material_id: input.materialId, opened_on: input.openedOn, note: input.note, photo: input.photo ?? null })
+    .select('id')
+    .single()
+  if (error) throw spoolSaveError(error, input.number)
+  return (data as { id: string }).id
+}
+
+export async function updateSpool(shopId: string, spoolId: string, input: SpoolInput): Promise<void> {
+  validateSpool(input)
+  if (input.photo) checkPhotoData(input.photo)
+  const patch: Record<string, unknown> = { number: input.number, material_id: input.materialId, opened_on: input.openedOn, note: input.note }
+  if (input.photo !== undefined) patch.photo = input.photo
+  const { error } = await supabase.from('spools').update(patch).eq('id', spoolId).eq('shop_id', shopId)
+  if (error) throw spoolSaveError(error, input.number)
+}
+
+export async function setSpoolEmptied(shopId: string, spoolId: string, emptiedOn: string | null): Promise<void> {
+  const { error } = await supabase.from('spools').update({ emptied_on: emptiedOn }).eq('id', spoolId).eq('shop_id', shopId)
+  if (error) throw error
+}
+
+export async function getSpoolPhoto(shopId: string, spoolId: string): Promise<string | null> {
+  const { data, error } = await supabase.from('spools').select('photo').eq('id', spoolId).eq('shop_id', shopId).maybeSingle()
+  if (error) throw error
+  return (data as { photo: string | null } | null)?.photo ?? null
+}
+
+export async function listMaterialRuns(shopId: string): Promise<MaterialRunAt[]> {
+  const { data, error } = await supabase
+    .from('print_runs')
+    .select('material_id, started_at, ended_at')
+    .eq('shop_id', shopId)
+    .not('material_id', 'is', null)
+  if (error) throw error
+  return (data ?? [])
+    .map((r) => r as { material_id: string; started_at: string | null; ended_at: string | null })
+    .filter((r) => r.ended_at || r.started_at)
+    .map((r) => ({ materialId: r.material_id, at: (r.ended_at ?? r.started_at) as string }))
 }
 
 /** See data.local.ts's updateMaterialPurchase. */

@@ -23,6 +23,7 @@
  * shared interface) are re-exported directly from data.types.ts rather than
  * routed through either backend, since both backends already do the same.
  */
+import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
 import type { ClientShelfRow, SettleInput, InboxAddInput, InboxDecision, InboxRow, InboxStatus, InboxPhotoKind, InboxPictures } from './data.types'
 import type { PersonInput } from './people'
 import type { FrozenPrice } from './draftQuote'
@@ -979,4 +980,24 @@ export async function inboxPictures(shopId: string, inboxId: string): Promise<In
 }
 export async function runPhotoRefs(shopId: string, jobId: string): Promise<Record<string, string>> {
   return (await backend()).runPhotoRefs(shopId, jobId)
+}
+
+/* The spool log (0052 desktop, 0055 hosted). */
+export async function listSpools(shopId: string): Promise<SpoolRow[]> {
+  return (await backend()).listSpools(shopId)
+}
+export async function openSpool(shopId: string, input: SpoolInput): Promise<string> {
+  return (await backend()).openSpool(shopId, input)
+}
+export async function updateSpool(shopId: string, spoolId: string, input: SpoolInput): Promise<void> {
+  return (await backend()).updateSpool(shopId, spoolId, input)
+}
+export async function setSpoolEmptied(shopId: string, spoolId: string, emptiedOn: string | null): Promise<void> {
+  return (await backend()).setSpoolEmptied(shopId, spoolId, emptiedOn)
+}
+export async function getSpoolPhoto(shopId: string, spoolId: string): Promise<string | null> {
+  return (await backend()).getSpoolPhoto(shopId, spoolId)
+}
+export async function listMaterialRuns(shopId: string): Promise<MaterialRunAt[]> {
+  return (await backend()).listMaterialRuns(shopId)
 }

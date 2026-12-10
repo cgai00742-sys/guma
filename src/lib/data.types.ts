@@ -874,6 +874,42 @@ export interface MaterialPurchaseInput {
   note: string | null
 }
 
+/**
+ * One opened spool, as written on its tape (0052_spools.sql). A log, not a
+ * tracker: on hand still moves against the material. This only says that
+ * spool N of this material was opened, so a gap can be flagged.
+ */
+export interface SpoolRow {
+  id: string
+  number: number
+  materialId: string
+  materialName: string
+  swatch: string
+  openedOn: string
+  emptiedOn: string | null
+  note: string | null
+  /** The photo itself is only read on demand (getSpoolPhoto). */
+  hasPhoto: boolean
+  /** When it was logged -- an instant, not the day it was opened. */
+  createdAt: string
+}
+
+export interface SpoolInput {
+  number: number
+  materialId: string
+  openedOn: string
+  note: string | null
+  /** A data: URL. Left out of an edit, the photo already kept stays. */
+  photo?: string | null
+}
+
+/** A print against a material, for "printed with no open spool logged". */
+export interface MaterialRunAt {
+  materialId: string
+  /** ISO timestamp: when the print ended, or started if it never ended. */
+  at: string
+}
+
 /** Somebody weighed the spool. See 0024_stock_counts.sql. */
 export interface StockCountInput {
   countedOn: string

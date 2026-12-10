@@ -69,6 +69,7 @@ import { asSearchItem } from '../lib/searchItems'
 import { filterBy } from '../lib/search'
 import type { StockHoldRow } from '../lib/data.types'
 import AddStock from '../components/AddStock'
+import SpoolLog from '../components/SpoolLog'
 import { useRowAnchor } from '../lib/rowAnchor'
 import FieldGuide, { benchmarkGroup, makeBenchmarkFormatter } from '../components/FieldGuide'
 import { benchmarksFor, hasLocalRates, ratedCurrencies } from '../lib/benchmarks'
@@ -1836,6 +1837,8 @@ function MaterialsPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void
           Add a material
         </button>
       )}
+
+      <SpoolLog ctx={ctx} materials={rows} />
     </>
   )
 }
