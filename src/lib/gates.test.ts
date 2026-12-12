@@ -329,7 +329,8 @@ describe('the shop’s own work climbs a ladder of its own', () => {
     // printed (CG, 13 Oct) -- cleared by the sheet, or by having none.
     expect(gatesFor('design', 'inhouse')).toHaveLength(2)
     expect(gatesFor('design', 'inhouse').every((g) => !!g.auto)).toBe(true)
-    expect(gatesFor('review', 'inhouse')).toHaveLength(1)
+    // Plus the lesson (CG, 12 Dec 2026), which is offered and never required.
+    expect(gatesFor('review', 'inhouse').filter((g) => !g.optional)).toHaveLength(1)
     expect(gatesFor('delivered', 'inhouse')).toHaveLength(0)
   })
 

@@ -268,10 +268,17 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
     loadProjectDetail(ctx.shop.id, nextFrom)
       .then((d) => {
         if (!live) return
-        setClient(d.client.name)
-        setContact(d.client.contact ?? '')
-        setEmail(d.client.email ?? '')
-        setPhone(d.client.phone ?? '')
+        if (d.facts.kind === 'inhouse') {
+          // The next piece of the shop's own work: same series, no client.
+          setWhoFor('inhouse')
+          setClient(IN_HOUSE)
+          setWithin(d.facts.seriesId ?? '')
+        } else {
+          setClient(d.client.name)
+          setContact(d.client.contact ?? '')
+          setEmail(d.client.email ?? '')
+          setPhone(d.client.phone ?? '')
+        }
         setNextOf({ title: d.title, ref: d.ref, lessons: lessonFrom(d.gates?.review) })
       })
       .catch(() => {
@@ -579,6 +586,8 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
           brief,
           seriesId: within || null,
           neededBy: neededBy || null,
+          // The loop's return step: the next piece continues from the last.
+          ...(nextFrom ? { relatedTo: nextFrom } : {}),
         })
         done.current = true
         await clearDraft(draftKey)
@@ -882,13 +891,16 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
 
       {nextOf && (
         <div className="notice" data-testid="next-plan" style={{ marginBottom: 12 }}>
-          <b>↺ The next plan with {client || 'this client'}.</b> Continues from {nextOf.title} ({nextOf.ref}).
+          <b>{inHouse ? '↺ The next piece.' : `↺ The next plan with ${client || 'this client'}.`}</b> Continues from{' '}
+          {nextOf.title} ({nextOf.ref}).
           {nextOf.lessons ? (
             <div style={{ marginTop: 6 }}>
               <span style={{ color: 'var(--biolum)' }}>What that build taught:</span> {nextOf.lessons}
             </div>
           ) : (
-            <div className="hint" style={{ marginTop: 4 }}>No lesson was written on that project's Review.</div>
+            <div className="hint" style={{ marginTop: 4 }}>
+              {inHouse ? 'No lesson was written when that piece was Made.' : "No lesson was written on that project's Review."}
+            </div>
           )}
         </div>
       )}

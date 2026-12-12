@@ -1624,7 +1624,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 on it -- but a list of eight where three matter is a list you
                 read once and stop reading. This says which three. */}
             {(() => {
-              const outstanding = gate.items.filter((i) => !i.checked)
+              const outstanding = gate.items.filter((i) => !i.checked && !i.optional)
               if (!outstanding.length) return null
               return (
                 <div className="blockbar">
@@ -7104,7 +7104,8 @@ function GateRow({
         />
         <label className="lab" htmlFor={id}>
           {item.label}
-          {item.needsNote && <span className="req"> *</span>}
+          {item.needsNote && !item.optional && <span className="req"> *</span>}
+          {item.optional && <span className="gwho"> optional</span>}
           {todo && (
             <span className="todo-chip">{item.automatic ? 'waiting on' : 'to do'}</span>
           )}

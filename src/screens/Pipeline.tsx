@@ -51,7 +51,7 @@ import { flagsFor, gateStatus, ladderFor, phaseLabel, worstTone, type Flag } fro
 import { filterBy } from '../lib/search'
 import { useSeries, whereLabel } from '../lib/useSeries'
 import { asSearchItem } from '../lib/searchItems'
-import { LESSON_KEY, LOOP_COLUMNS, LOOP_STEPS, dropPhase, loopStepOf, type LoopStep } from '../lib/loop'
+import { IN_HOUSE_STEP_SUB, LESSON_KEY, LOOP_COLUMNS, LOOP_STEPS, dropPhase, loopStepOf, type LoopStep } from '../lib/loop'
 
 /** One hue per loop step, from the same palette as the columns. */
 const STEP_HUE: Record<LoopStep, string> = {
@@ -175,7 +175,13 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
             flags: flagsFor(j.facts),
             gateDone: gate.done,
             gateTotal: gate.total,
-            step: loopStepOf(j.phase, reviewOpen),
+            step: loopStepOf(
+              j.phase,
+              reviewOpen,
+              j.facts.kind,
+              // In-house Working counts as Make once anything is printed or logged.
+              j.facts.hasActuals || j.facts.copiesDone > 0,
+            ),
           }
         }),
     [jobs, showArchived],
@@ -232,22 +238,26 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         target: (j: JobListRow) => dropPhase(j.phase, col.key),
       }))
     }
+    const shown = stepFilter ? mine.filter((j) => j.step === stepFilter) : mine
     return ladderFor(kind).map((phase) => ({
       key: phase as string,
       label: phaseLabel(phase, kind),
       hue: COLUMN_HUE[phase],
       grouped: false,
-      jobs: mine.filter((j) => j.phase === phase),
+      jobs: shown.filter((j) => j.phase === phase),
       target: (j: JobListRow) => (j.phase === phase ? null : phase),
     }))
   }, [filtered, kind, stepFilter])
 
-  /** How many client projects sit on each loop step, before the step filter. */
+  /** How many projects of the kind on show sit on each loop step, before the step filter. */
   const stepCounts = useMemo(() => {
     const counts: Record<LoopStep, number> = { plan: 0, make: 0, review: 0, learn: 0, deliver: 0 }
-    for (const j of filtered) if (j.facts.kind === 'client') counts[j.step]++
+    for (const j of filtered) if (j.facts.kind === kind) counts[j.step]++
     return counts
-  }, [filtered])
+  }, [filtered, kind])
+
+  // A step picked on one board means nothing on the other.
+  useEffect(() => setStepFilter(null), [kind])
 
   /** Titles and lessons by id, for "continues from" on a card. */
   const byId = useMemo(() => new Map((jobs ?? []).map((j) => [j.jobId, j])), [jobs])
@@ -413,8 +423,13 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         <StartHere shop={ctx.shop} />
       ) : (
       <>
-      {kind === 'client' && jobs !== null && jobs.length > 0 && (
-        <LoopStrip counts={stepCounts} picked={stepFilter} onPick={(s) => setStepFilter((cur) => (cur === s ? null : s))} />
+      {jobs !== null && jobs.length > 0 && (
+        <LoopStrip
+          kind={kind}
+          counts={stepCounts}
+          picked={stepFilter}
+          onPick={(s) => setStepFilter((cur) => (cur === s ? null : s))}
+        />
       )}
       <div className="board">
         {columns.map((col) => (
@@ -454,7 +469,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
                   job={job}
                   where={whereLabel(jobs ?? [], seriesRows, job.jobId)}
                   stage={col.grouped ? phaseLabel(job.phase, kind) : null}
-                  extra={kind === 'client' ? <LoopNote job={job} parent={job.facts.relatedTo ? byId.get(job.facts.relatedTo) ?? null : null} /> : null}
+                  extra={<LoopNote job={job} parent={job.facts.relatedTo ? byId.get(job.facts.relatedTo) ?? null : null} />}
                   dragging={dragId === job.jobId}
                   onOpen={() => navigate(`/project/${job.jobId}`)}
                   onDragStart={(e) => {
@@ -609,10 +624,12 @@ function Card({
  * shows only those, picking it again shows everything.
  */
 function LoopStrip({
+  kind,
   counts,
   picked,
   onPick,
 }: {
+  kind: JobKind
   counts: Record<LoopStep, number>
   picked: LoopStep | null
   onPick: (step: LoopStep) => void
@@ -633,7 +650,7 @@ function LoopStrip({
               <span className="n">{counts[s.key]}</span>
               <span className="t">
                 <b>{s.label}</b>
-                <small>{s.sub}</small>
+                <small>{kind === 'inhouse' ? IN_HOUSE_STEP_SUB[s.key] : s.sub}</small>
               </span>
             </button>
             {i < LOOP_STEPS.length - 1 && (
@@ -645,7 +662,11 @@ function LoopStrip({
         ))}
       </div>
       <div className="loop-return">
-        <span>↺ Each delivery can start the next plan with the same client, carrying what you learned</span>
+        <span>
+          {kind === 'inhouse'
+            ? '↺ Each finished piece can start the next one in its series, carrying what you learned'
+            : '↺ Each delivery can start the next plan with the same client, carrying what you learned'}
+        </span>
       </div>
     </nav>
   )
@@ -659,14 +680,24 @@ function LoopNote({ job, parent }: { job: Decorated; parent: JobListRow | null }
         to={`/intake?next=${encodeURIComponent(job.jobId)}`}
         className="ploop"
         draggable={false}
-        title={job.lessons ? `Carries what you learned: ${job.lessons}` : 'Opens a new quote for this client, linked to this project'}
+        title={
+          job.lessons
+            ? `Carries what you learned: ${job.lessons}`
+            : job.facts.kind === 'inhouse'
+              ? 'Opens a new piece in the same series, linked to this one'
+              : 'Opens a new quote for this client, linked to this project'
+        }
       >
-        ↺ Start the next plan
+        {job.facts.kind === 'inhouse' ? '↺ Start the next piece' : '↺ Start the next plan'}
       </Link>
     )
   }
   if (job.step === 'learn' && !job.lessons) {
-    return <div className="ploop warn">Learn: write what this build taught</div>
+    return (
+      <div className={job.facts.kind === 'inhouse' ? 'ploop' : 'ploop warn'}>
+        Learn: write what this {job.facts.kind === 'inhouse' ? 'piece' : 'build'} taught
+      </div>
+    )
   }
   if (parent && job.phase !== 'review') {
     return (

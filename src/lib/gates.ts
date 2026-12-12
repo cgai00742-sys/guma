@@ -57,6 +57,12 @@ export interface GateItem {
    * own facts. Shown as the note box's placeholder.
    */
   notePrompt?: (f: ProjectFacts) => string
+  /**
+   * Offered, never required: it never blocks advancing and is left out of
+   * the done/total count. The in-house lesson (CG, 12 Dec 2026), because
+   * in-house gates stay short on purpose -- see IN_HOUSE_GATES.
+   */
+  optional?: boolean
 }
 
 /**
@@ -310,6 +316,16 @@ const IN_HOUSE_GATES: Partial<Record<JobPhase, GateItem[]>> = {
       autoFrom: 'from the batch on the shelf',
       fix: 'Put the units on the shelf under What this made, or tick this to say it produced nothing sellable.',
     },
+    {
+      // The Learn step of the loop for the shop's own work (loop.ts).
+      // Optional: it never stands between a piece and Done.
+      key: LESSON_KEY,
+      label: 'What this piece taught you, for the next one',
+      why: 'The next piece in this series opens with it. Optional, and one line is enough.',
+      needsNote: true,
+      optional: true,
+      notePrompt: (f) => lessonPrompt(f),
+    },
   ],
   delivered: [],
 }
@@ -475,10 +491,12 @@ export function gateStatus(
     }
   })
 
-  const done = items.filter((i) => i.checked).length
-  const total = items.length
-  const outstanding = items.filter((i) => !i.checked)
-  const missingNotes = items.filter((i) => i.noteMissing)
+  // An optional item is offered, never counted against the gate.
+  const counted = items.filter((i) => !i.optional)
+  const done = counted.filter((i) => i.checked).length
+  const total = counted.length
+  const outstanding = counted.filter((i) => !i.checked)
+  const missingNotes = counted.filter((i) => i.noteMissing)
   const next = nextPhase(phase, kind)
 
   let blocked = false

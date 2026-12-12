@@ -48,6 +48,25 @@ describe('the lesson on the Review gate', () => {
     const last = items[items.length - 1]
     expect(last.key).toBe('learned')
     expect(last.needsNote).toBe(true)
-    expect(gatesFor('review', 'inhouse').some((i) => i.key === 'learned')).toBe(false)
+  })
+
+  it('is offered on in-house Made but never blocks Done', async () => {
+    const { gatesFor, gateStatus } = await import('./gates')
+    const lesson = gatesFor('review', 'inhouse').find((i) => i.key === 'learned')
+    expect(lesson?.optional).toBe(true)
+    const facts = { kind: 'inhouse', unitsMade: 3 } as never
+    const g = gateStatus('review', {}, facts)
+    expect(g.blocked).toBe(false)
+    expect(g.total).toBe(1)
+  })
+})
+
+describe('the loop for in-house work', () => {
+  it('reads Working, Made and Done as the five steps', () => {
+    expect(loopStepOf('design', 0, 'inhouse', false)).toBe('plan')
+    expect(loopStepOf('design', 0, 'inhouse', true)).toBe('make')
+    expect(loopStepOf('review', 1, 'inhouse')).toBe('review')
+    expect(loopStepOf('review', 0, 'inhouse')).toBe('learn')
+    expect(loopStepOf('delivered', 0, 'inhouse')).toBe('deliver')
   })
 })

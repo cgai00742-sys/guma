@@ -23,11 +23,34 @@
  * Seven columns at 212px each was why Delivered sat off the right edge of
  * the screen. Four always fit.
  *
+ * IN-HOUSE WORK (CG, 12 Dec 2026: "incorporate this methodology for
+ * In-House design as well") reads the same five steps off its own three
+ * stages, still with no new stage and no migration:
+ *
+ *   Plan     Working, before anything is printed or logged
+ *   Make     Working, once it has
+ *   Review   Made, while "what it made" is open
+ *   Learn    Made, once only the lesson is left
+ *   Deliver  Done: on the Shelf or in its series
+ *
+ * and the return step is the next piece of the same series, continuing
+ * from this one and carrying its lesson. Its board keeps its three columns,
+ * which already fit.
+ *
  * Pure: no data access, so it is tested on its own.
  */
-import type { GateAnswer, JobPhase } from './data.types'
+import type { GateAnswer, JobKind, JobPhase } from './data.types'
 
 export type LoopStep = 'plan' | 'make' | 'review' | 'learn' | 'deliver'
+
+/** The step subtitles for the shop's own work. */
+export const IN_HOUSE_STEP_SUB: Record<LoopStep, string> = {
+  plan: 'what you are making',
+  make: 'printing and logging',
+  review: 'what came out of it',
+  learn: 'what the piece taught',
+  deliver: 'on the Shelf, or done',
+}
 
 export const LOOP_STEPS: { key: LoopStep; label: string; sub: string }[] = [
   { key: 'plan', label: 'Plan', sub: 'with the client' },
@@ -59,7 +82,13 @@ export function columnOf(phase: JobPhase): LoopColumn {
  * `reviewOpen` is how many Review gate items, the lesson aside, are still
  * neither ticked nor skipped. With none left, the project is on Learn.
  */
-export function loopStepOf(phase: JobPhase, reviewOpen = 0): LoopStep {
+export function loopStepOf(phase: JobPhase, reviewOpen = 0, kind: JobKind = 'client', started = true): LoopStep {
+  if (kind === 'inhouse') {
+    // In-house stores design / review / delivered (Working / Made / Done).
+    if (phase === 'delivered') return 'deliver'
+    if (phase === 'review') return reviewOpen > 0 ? 'review' : 'learn'
+    return started ? 'make' : 'plan'
+  }
   const col = columnOf(phase)
   if (col === 'review') return reviewOpen > 0 ? 'review' : 'learn'
   return col
