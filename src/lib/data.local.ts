@@ -22,6 +22,7 @@
  * Treat it as a strong draft, not a proven one, until Phase 4's parity task
  * is checked off.
  */
+import { lessonFrom } from './loop'
 import type { FrozenPrice } from './draftQuote'
 import { matchShelfPhotos as pickShelfPhotos, type PhotoProduct, type PhotoHave, type PhotoBatch, type PhotoItem, type PhotoAssembly, type PhotoImport, type PhotoSection } from './shelfPhotos'
 import { describePartEdit, describeProjectEdits, type ProjectBefore } from './edits'
@@ -824,6 +825,7 @@ export async function listJobs(shopId: string): Promise<JobListRow[]> {
   return rows.map((r) => ({
     ...toJobListRow(r),
     gateAnswers: gates[r.job_id]?.[r.phase] ?? {},
+    lessons: lessonFrom(gates[r.job_id]?.review),
   }))
 }
 

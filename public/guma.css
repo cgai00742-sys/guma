@@ -1895,3 +1895,52 @@ tr.dim td{opacity:.55}
 /* What a job paid you, said both ways: your hours, and what the print kept. */
 .hoursplit{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
 .hoursplit-eq{font-family:var(--mono);color:var(--txt-3);padding-top:16px}
+
+/* ---- The learning loop (client board, 12 Dec 2026; src/lib/loop.ts) ----
+   Plan → Make → Review → Learn → Deliver, and a dashed return line under
+   it back to Plan: every delivery can start the next plan. */
+.loop{margin:0 0 12px;flex:none}
+.loop-steps{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.loop-step{
+  flex:1 1 150px;display:flex;align-items:center;gap:10px;min-height:48px;
+  padding:6px 12px;border-radius:999px;background:var(--panel);
+  border:1px solid color-mix(in srgb, var(--hue) 55%, var(--line));
+  color:var(--txt);font:inherit;text-align:left;cursor:pointer;
+  transition:background .12s,border-color .12s;
+}
+.loop-step:hover{background:var(--panel-2)}
+.loop-step[aria-pressed="true"]{background:color-mix(in srgb, var(--hue) 18%, var(--panel));border-color:var(--hue)}
+.loop-step .n{
+  flex:none;min-width:28px;height:28px;border-radius:50%;padding:0 6px;box-sizing:border-box;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--hue);color:var(--bg);font-weight:700;font-size:13px;font-variant-numeric:tabular-nums;
+}
+.loop-step .t{display:flex;flex-direction:column;line-height:1.2;min-width:0}
+.loop-step .t b{font-size:13px}
+.loop-step .t small{font-size:11px;color:var(--txt-2)}
+.loop-arrow{color:var(--txt-3);font-size:14px;flex:none}
+.loop-return{
+  margin:0 7% 0;height:12px;border:1px dashed color-mix(in srgb, var(--biolum) 60%, transparent);
+  border-top:none;border-radius:0 0 14px 14px;position:relative;
+}
+.loop-return span{
+  position:absolute;left:50%;bottom:-8px;transform:translateX(-50%);white-space:nowrap;
+  background:var(--bg);padding:0 8px;font-size:11px;color:var(--biolum);
+}
+.loop + .board{margin-top:14px}
+@media (max-width:720px){.loop-arrow,.loop-return{display:none}}
+.proj .pstage{
+  justify-self:start;align-self:start;width:max-content;font-size:11px;font-weight:600;line-height:16px;
+  padding:0 7px;border-radius:999px;border:1px solid var(--hue);color:var(--hue);
+}
+.proj .ploop{display:block;font-size:11px;color:var(--biolum);text-decoration:none;margin-top:2px}
+.proj a.ploop:hover{text-decoration:underline}
+.proj .ploop.warn{color:var(--warn)}
+/* A client's project as one trip round the loop (Clients, expanded row). */
+.loop-pills{display:inline-flex;gap:3px;flex-wrap:wrap}
+.loop-pills span{
+  font-size:10px;line-height:16px;padding:0 6px;border-radius:999px;
+  border:1px solid var(--line);color:var(--txt-3);
+}
+.loop-pills span.past{border-color:color-mix(in srgb, var(--biolum) 45%, var(--line));color:var(--txt-2)}
+.loop-pills span.now{background:var(--biolum);border-color:var(--biolum);color:var(--bg);font-weight:600}

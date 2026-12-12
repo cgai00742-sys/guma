@@ -28,6 +28,7 @@ import { sheetVsQuote, singleOf } from '../lib/sheetVsQuote'
 import HoursInput from '../components/HoursInput'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { clearDraft, loadDraft, saveDraft } from '../lib/intakeDraft'
+import { lessonFrom } from '../lib/loop'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   buildRatesSnapshot,
@@ -49,6 +50,7 @@ import {
   loadProjectDetail,
   nextJobRef,
   saveQuote,
+  setRelatedProject,
   importSlice,
   takeProjectIn,
   toRateSet,
@@ -179,6 +181,14 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
   const [params] = useSearchParams()
   const reviseJobId = params.get('revise')
   /**
+   * Starting the next plan from a delivered project (?next=, the loop's
+   * return step, CG 12 Dec 2026). Same client, filled in; the new project
+   * is linked as continuing from it; what that build taught is shown here,
+   * while the new plan is being priced.
+   */
+  const nextFrom = reviseJobId ? null : params.get('next')
+  const [nextOf, setNextOf] = useState<{ title: string; ref: string; lessons: string | null } | null>(null)
+  /**
    * Which program a new piece of the shop's own work goes into -- Fiji
    * inside BathyTopo. Asked here, at the start, because creating a project
    * and then hunting for it to link it was the long way round. ?within=
@@ -251,6 +261,28 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
         : ctx,
     [ctx, retiredKept],
   )
+
+  useEffect(() => {
+    if (!nextFrom) return
+    let live = true
+    loadProjectDetail(ctx.shop.id, nextFrom)
+      .then((d) => {
+        if (!live) return
+        setClient(d.client.name)
+        setContact(d.client.contact ?? '')
+        setEmail(d.client.email ?? '')
+        setPhone(d.client.phone ?? '')
+        setNextOf({ title: d.title, ref: d.ref, lessons: lessonFrom(d.gates?.review) })
+      })
+      .catch(() => {
+        // The project it continues from could not be read: start an
+        // ordinary new project rather than a broken one.
+        if (live) setNextOf(null)
+      })
+    return () => {
+      live = false
+    }
+  }, [ctx.shop.id, nextFrom])
 
   // Load the project being revised: its client, its details and the exact
   // inputs of its newest quote, so a revision starts from what was priced
@@ -374,7 +406,7 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
   // A revision is always client work -- asking again would only be a
   // question with one right answer standing between the person and the form.
   const [whoFor, setWhoFor] = useState<'client' | 'inhouse' | null>(() =>
-    params.get('revise') ? 'client' : params.get('within') ? 'inhouse' : null,
+    params.get('revise') || nextFrom ? 'client' : params.get('within') ? 'inhouse' : null,
   )
   const inHouse = whoFor === 'inhouse'
 
@@ -447,7 +479,7 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
    *           a quote is itself the act of committing to it.
    */
   /* ---- the form, kept while you step away (CG, 5 Nov) ------------------ */
-  const draftKey = `${ctx.shop.id}:${reviseJobId ? `revise:${reviseJobId}` : within ? `within:${params.get('within') ?? ''}` : 'new'}`
+  const draftKey = `${ctx.shop.id}:${reviseJobId ? `revise:${reviseJobId}` : nextFrom ? `next:${nextFrom}` : within ? `within:${params.get('within') ?? ''}` : 'new'}`
   const snapshot: IntakeDraft = {
     whoFor, client, contact, email, phone, source, neededBy, brief, title, input,
     materialId, printerId, files, keptPrinterIds, within, cause, why, savedAt: new Date().toISOString(),
@@ -660,6 +692,10 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
       if (mode !== 'draft') {
         await takeProjectIn(ctx.shop.id, saved.jobId, ctx.profile.id)
       }
+      // The loop closes: the new plan continues from the delivered project.
+      if (nextFrom && !reviseJobId) {
+        await setRelatedProject(ctx.shop.id, saved.jobId, nextFrom)
+      }
       // Straight to the printable of THE VERSION JUST SAVED. Going via the
       // project page and asking it for "the quote" opened an older version
       // after a revision -- a draft with no frozen rates, which printed blank.
@@ -844,6 +880,18 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
         </div>
       </div>
 
+      {nextOf && (
+        <div className="notice" data-testid="next-plan" style={{ marginBottom: 12 }}>
+          <b>↺ The next plan with {client || 'this client'}.</b> Continues from {nextOf.title} ({nextOf.ref}).
+          {nextOf.lessons ? (
+            <div style={{ marginTop: 6 }}>
+              <span style={{ color: 'var(--biolum)' }}>What that build taught:</span> {nextOf.lessons}
+            </div>
+          ) : (
+            <div className="hint" style={{ marginTop: 4 }}>No lesson was written on that project's Review.</div>
+          )}
+        </div>
+      )}
       {draftNote && (
         <div className="attn" role="status" data-testid="draft-note" style={{ marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={{ flex: 1, minWidth: 200 }}>

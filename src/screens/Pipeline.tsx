@@ -35,7 +35,7 @@
  * forever. The gate counter took its place in the footer — that number is
  * real, and it is a better answer to "how far along is this" anyway.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   listJobs,
@@ -51,6 +51,16 @@ import { flagsFor, gateStatus, ladderFor, phaseLabel, worstTone, type Flag } fro
 import { filterBy } from '../lib/search'
 import { useSeries, whereLabel } from '../lib/useSeries'
 import { asSearchItem } from '../lib/searchItems'
+import { LESSON_KEY, LOOP_COLUMNS, LOOP_STEPS, dropPhase, loopStepOf, type LoopStep } from '../lib/loop'
+
+/** One hue per loop step, from the same palette as the columns. */
+const STEP_HUE: Record<LoopStep, string> = {
+  plan: 'var(--violet)',
+  make: 'var(--ember)',
+  review: 'var(--warn)',
+  learn: 'var(--biolum)',
+  deliver: 'var(--ok)',
+}
 
 const COLUMN_HUE: Record<JobPhase, string> = {
   intake: 'var(--gray)',
@@ -77,6 +87,8 @@ interface Decorated extends JobListRow {
   flags: Flag[]
   gateDone: number
   gateTotal: number
+  /** Where this sits on the learning loop (client work only; loop.ts). */
+  step: LoopStep
 }
 
 export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSwitch?: React.ReactNode }) {
@@ -85,7 +97,10 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
   const seriesRows = useSeries(ctx.shop.id)
   const [error, setError] = useState<string | null>(null)
   const [dragId, setDragId] = useState<string | null>(null)
-  const [overPhase, setOverPhase] = useState<JobPhase | null>(null)
+  /** The column a card is being dragged over, by its key. */
+  const [overCol, setOverCol] = useState<string | null>(null)
+  /** A loop step picked in the header: only its cards are shown. */
+  const [stepFilter, setStepFilter] = useState<LoopStep | null>(null)
   const [query, setQuery] = useState('')
   const [flaggedOnly, setFlaggedOnly] = useState(false)
   /** Archived work is off the board by default and one toggle away. The
@@ -151,7 +166,17 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         .filter((j) => showArchived || !j.facts.archivedAt)
         .map((j) => {
           const gate = gateStatus(j.phase, j.gateAnswers, j.facts)
-          return { ...j, flags: flagsFor(j.facts), gateDone: gate.done, gateTotal: gate.total }
+          // Review splits into Review and Learn: with every other check
+          // cleared, only the lesson is left.
+          const reviewOpen =
+            j.phase === 'review' ? gate.items.filter((i) => i.key !== LESSON_KEY && !i.checked).length : 0
+          return {
+            ...j,
+            flags: flagsFor(j.facts),
+            gateDone: gate.done,
+            gateTotal: gate.total,
+            step: loopStepOf(j.phase, reviewOpen),
+          }
         }),
     [jobs, showArchived],
   )
@@ -188,16 +213,44 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
     [decorated, query, flaggedOnly],
   )
 
-  const columns = useMemo(
-    () =>
-      ladderFor(kind).map((phase) => ({
-        phase,
-        label: phaseLabel(phase, kind),
-        hue: COLUMN_HUE[phase],
-        jobs: filtered.filter((j) => j.phase === phase && j.facts.kind === kind),
-      })),
-    [filtered, kind],
-  )
+  /**
+   * The columns. Client work is read as the learning loop: four columns,
+   * each holding several stages (loop.ts), so the board always fits and
+   * Delivered is never off the right edge. Each card names its own stage.
+   * In-house work keeps its own three stages, one column each.
+   */
+  const columns = useMemo(() => {
+    const mine = filtered.filter((j) => j.facts.kind === kind)
+    if (kind === 'client') {
+      const shown = stepFilter ? mine.filter((j) => j.step === stepFilter) : mine
+      return LOOP_COLUMNS.map((col) => ({
+        key: col.key as string,
+        label: col.label,
+        hue: STEP_HUE[col.key],
+        grouped: true,
+        jobs: shown.filter((j) => col.phases.includes(j.phase)),
+        target: (j: JobListRow) => dropPhase(j.phase, col.key),
+      }))
+    }
+    return ladderFor(kind).map((phase) => ({
+      key: phase as string,
+      label: phaseLabel(phase, kind),
+      hue: COLUMN_HUE[phase],
+      grouped: false,
+      jobs: mine.filter((j) => j.phase === phase),
+      target: (j: JobListRow) => (j.phase === phase ? null : phase),
+    }))
+  }, [filtered, kind, stepFilter])
+
+  /** How many client projects sit on each loop step, before the step filter. */
+  const stepCounts = useMemo(() => {
+    const counts: Record<LoopStep, number> = { plan: 0, make: 0, review: 0, learn: 0, deliver: 0 }
+    for (const j of filtered) if (j.facts.kind === 'client') counts[j.step]++
+    return counts
+  }, [filtered])
+
+  /** Titles and lessons by id, for "continues from" on a card. */
+  const byId = useMemo(() => new Map((jobs ?? []).map((j) => [j.jobId, j])), [jobs])
 
   /** How many of the shop's own jobs exist at all -- decides whether the
    *  switch is worth showing. Counted before filtering, so searching for
@@ -217,7 +270,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
 
   async function move(jobId: string, toPhase: JobPhase) {
     setDragId(null)
-    setOverPhase(null)
+    setOverCol(null)
     const prior = jobs
     if (!prior) return
     const job = prior.find((j) => j.jobId === jobId)
@@ -359,24 +412,34 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
       {jobs !== null && jobs.length === 0 ? (
         <StartHere shop={ctx.shop} />
       ) : (
+      <>
+      {kind === 'client' && jobs !== null && jobs.length > 0 && (
+        <LoopStrip counts={stepCounts} picked={stepFilter} onPick={(s) => setStepFilter((cur) => (cur === s ? null : s))} />
+      )}
       <div className="board">
         {columns.map((col) => (
           <section
-            key={col.phase}
-            className={overPhase === col.phase ? 'col drag-over' : 'col'}
+            key={col.key}
+            className={overCol === col.key ? 'col drag-over' : 'col'}
             onDragOver={(e) => {
               e.preventDefault()
-              if (overPhase !== col.phase) setOverPhase(col.phase)
+              if (overCol !== col.key) setOverCol(col.key)
             }}
             onDragLeave={(e) => {
               const related = e.relatedTarget instanceof Node ? e.relatedTarget : null
-              if (!(related && e.currentTarget.contains(related)) && overPhase === col.phase) {
-                setOverPhase(null)
+              if (!(related && e.currentTarget.contains(related)) && overCol === col.key) {
+                setOverCol(null)
               }
             }}
             onDrop={(e) => {
               e.preventDefault()
-              if (dragId) void move(dragId, col.phase)
+              const job = dragId ? byId.get(dragId) : undefined
+              const to = job ? col.target(job) : null
+              if (job && to) void move(job.jobId, to)
+              else {
+                setDragId(null)
+                setOverCol(null)
+              }
             }}
           >
             <h3>
@@ -390,6 +453,8 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
                   key={job.jobId}
                   job={job}
                   where={whereLabel(jobs ?? [], seriesRows, job.jobId)}
+                  stage={col.grouped ? phaseLabel(job.phase, kind) : null}
+                  extra={kind === 'client' ? <LoopNote job={job} parent={job.facts.relatedTo ? byId.get(job.facts.relatedTo) ?? null : null} /> : null}
                   dragging={dragId === job.jobId}
                   onOpen={() => navigate(`/project/${job.jobId}`)}
                   onDragStart={(e) => {
@@ -399,16 +464,19 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
                   }}
                   onDragEnd={() => {
                     setDragId(null)
-                    setOverPhase(null)
+                    setOverCol(null)
                   }}
                   onCyclePriority={() => void cyclePriority(job)}
                 />
               ))}
-              {col.jobs.length === 0 && <div className="empty">Drop a project here</div>}
+              {col.jobs.length === 0 && (
+                <div className="empty">{stepFilter ? 'Nothing on this step' : 'Drop a project here'}</div>
+              )}
             </div>
           </section>
         ))}
       </div>
+      </>
       )}
     </div>
   )
@@ -424,8 +492,14 @@ function Card({
   onDragEnd,
   onCyclePriority,
   where,
+  stage = null,
+  extra = null,
 }: {
   job: Decorated
+  /** The card's own stage, when its column holds several. */
+  stage?: string | null
+  /** Under the card: the loop's note (continues from, next plan). */
+  extra?: React.ReactNode
   /** "BathyTopo › Hawaiian Islands" when this card lives in a program. */
   where: string | null
   dragging: boolean
@@ -477,6 +551,11 @@ function Card({
             named only "Oʻahu" and "Maui" loses which program they belong to. */}
         {where ?? job.clientName} · {job.ref}
       </div>
+      {stage && (
+        <div className="pstage" style={{ ['--hue' as string]: COLUMN_HUE[job.phase] }}>
+          {stage}
+        </div>
+      )}
 
       {/* Three fixed slots, always all three, lit or dark. See the block
           comment at the top of this file for what each one means. */}
@@ -518,8 +597,86 @@ function Card({
           {job.priority}
         </button>
       </div>
+      {extra}
     </article>
   )
+}
+
+/**
+ * The learning loop, across the top of the client board (CG, 12 Dec 2026):
+ * plan with the client, make it, review it, learn from it, deliver it, and
+ * from there plan the next one. Each step counts its projects; picking one
+ * shows only those, picking it again shows everything.
+ */
+function LoopStrip({
+  counts,
+  picked,
+  onPick,
+}: {
+  counts: Record<LoopStep, number>
+  picked: LoopStep | null
+  onPick: (step: LoopStep) => void
+}) {
+  return (
+    <nav className="loop" aria-label="The learning loop: pick a step to show only its projects">
+      <div className="loop-steps">
+        {LOOP_STEPS.map((s, i) => (
+          <Fragment key={s.key}>
+            <button
+              type="button"
+              className="loop-step"
+              aria-pressed={picked === s.key}
+              style={{ ['--hue' as string]: STEP_HUE[s.key] }}
+              onClick={() => onPick(s.key)}
+              title={picked === s.key ? 'Show every step again' : `Show only ${s.label}`}
+            >
+              <span className="n">{counts[s.key]}</span>
+              <span className="t">
+                <b>{s.label}</b>
+                <small>{s.sub}</small>
+              </span>
+            </button>
+            {i < LOOP_STEPS.length - 1 && (
+              <span className="loop-arrow" aria-hidden="true">
+                →
+              </span>
+            )}
+          </Fragment>
+        ))}
+      </div>
+      <div className="loop-return">
+        <span>↺ Each delivery can start the next plan with the same client, carrying what you learned</span>
+      </div>
+    </nav>
+  )
+}
+
+/** The loop's line on a client card: where it came from, or where it goes next. */
+function LoopNote({ job, parent }: { job: Decorated; parent: JobListRow | null }) {
+  if (job.phase === 'delivered') {
+    return (
+      <Link
+        to={`/intake?next=${encodeURIComponent(job.jobId)}`}
+        className="ploop"
+        draggable={false}
+        title={job.lessons ? `Carries what you learned: ${job.lessons}` : 'Opens a new quote for this client, linked to this project'}
+      >
+        ↺ Start the next plan
+      </Link>
+    )
+  }
+  if (job.step === 'learn' && !job.lessons) {
+    return <div className="ploop warn">Learn: write what this build taught</div>
+  }
+  if (parent && job.phase !== 'review') {
+    return (
+      <div className="ploop" title={parent.lessons ? `Learned last time: ${parent.lessons}` : undefined}>
+        ↺ Continues from {parent.title}
+        {parent.lessons ? ' · lesson carried' : ''}
+      </div>
+    )
+  }
+  return null
 }
 
 function Kpi({

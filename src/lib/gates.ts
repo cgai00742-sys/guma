@@ -1,4 +1,5 @@
 import { daysBetweenLocal } from './dates'
+import { LESSON_KEY, lessonPrompt } from './loop'
 import type { GateAnswer, JobKind, JobPhase, ProjectFacts } from './data.types'
 
 // The client-kind vocabulary, GateAnswer and ProjectFacts all live in
@@ -51,6 +52,11 @@ export interface GateItem {
    * change it, and that place has to exist.
    */
   fix?: string
+  /**
+   * What to start a starred item's note from, written from the project's
+   * own facts. Shown as the note box's placeholder.
+   */
+  notePrompt?: (f: ProjectFacts) => string
 }
 
 /**
@@ -245,6 +251,16 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       autoFrom: 'from Handover',
       fix: 'Set the date and how under Handover, above.',
     },
+    {
+      // The Learn step of the loop (CG, 12 Dec 2026, see loop.ts). Last on
+      // purpose: everything above is checked first, then what the build
+      // taught is written down, and it rides into this client's next plan.
+      key: LESSON_KEY,
+      label: 'What this build taught you, for the next plan',
+      why: 'The next project for this client opens with it. One line on what to change in the file, the settings or the quote is enough.',
+      needsNote: true,
+      notePrompt: (f) => lessonPrompt(f),
+    },
   ],
   delivered: [],
 }
@@ -314,6 +330,8 @@ export interface ResolvedGateItem extends GateItem {
   /** Not done, but skipped on purpose with this reason. Counts as cleared
    *  for advancing; the record keeps the difference. */
   skipped: string | null
+  /** The item's notePrompt, resolved against this project. */
+  prompt: string | null
 }
 
 export interface GateStatus {
@@ -453,6 +471,7 @@ export function gateStatus(
       skipped,
       noteMissing:
         !automatic && done && item.needsNote === true && (note ?? '').trim().length === 0,
+      prompt: item.notePrompt ? item.notePrompt(facts) : null,
     }
   })
 

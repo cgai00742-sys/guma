@@ -7169,7 +7169,7 @@ function GateRow({
         <textarea
           className={`gnote ${item.noteMissing ? 'miss' : ''}`}
           defaultValue={item.note ?? ''}
-          placeholder="Say what actually happened — this is the bit you will need in three months."
+          placeholder={item.prompt ?? 'Say what actually happened — this is the bit you will need in three months.'}
           onBlur={(e) => onNote(e.target.value)}
         />
       )}

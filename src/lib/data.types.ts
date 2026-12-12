@@ -601,6 +601,9 @@ export interface JobListRow {
   /** Gate answers for the CURRENT phase only -- the board and the list never
    *  need the earlier ones, and loadProjectDetail fetches all of them. */
   gateAnswers: Record<string, GateAnswer>
+  /** What the build taught, written on the Review gate (loop.ts). Carried
+   *  into this client's next plan and shown on their page. */
+  lessons?: string | null
 }
 
 /** One entry in a project's activity log (a job_events row, joined to its actor). */

@@ -54,7 +54,8 @@ import {
   toRateSet,
   type ShopContext,
 } from '../lib/data'
-import { PHASE_LABEL, flagsFor } from '../lib/gates'
+import { PHASE_LABEL, flagsFor, gateStatus } from '../lib/gates'
+import { LESSON_KEY, LOOP_STEPS, loopStepOf } from '../lib/loop'
 import { makeMoney } from '../lib/pricing'
 import { Flash, SaveButton, useFlash, useSaver } from '../components/Saving'
 import SearchField from '../components/SearchField'
@@ -467,6 +468,7 @@ export default function Clients({ ctx }: { ctx: ShopContext }) {
                         projects={jobs.filter((j) => j.clientId === r.id)}
                         money={money}
                         onOpen={(id) => navigate(`/project/${id}`)}
+                        onNextPlan={(id) => navigate(`/intake?next=${encodeURIComponent(id)}`)}
                       />
                     </td>
                   </tr>
@@ -498,10 +500,13 @@ function ClientProjects({
   projects,
   money,
   onOpen,
+  onNextPlan,
 }: {
   projects: JobListRow[]
   money: (n: number) => string
   onOpen: (jobId: string) => void
+  /** Start the next plan, continuing from this delivered project. */
+  onNextPlan: (jobId: string) => void
 }) {
   if (projects.length === 0) {
     return (
@@ -516,10 +521,38 @@ function ClientProjects({
     const live = (j: JobListRow) => (j.phase === 'delivered' ? 1 : 0)
     return live(a) - live(b) || b.createdAt.localeCompare(a.createdAt)
   })
+  const byId = new Map(projects.map((j) => [j.jobId, j]))
+  // The newest delivered project is where the next plan picks up from.
+  const lastDelivered = [...projects]
+    .filter((j) => j.phase === 'delivered')
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
   return (
     <div className="stack" style={{ gap: 6 }}>
+      {/* Each project is one trip round the loop (lib/loop.ts): plan, make,
+          review, learn, deliver. What a build taught rides into the next. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <span className="lbl" style={{ margin: 0 }}>Their loops</span>
+        {lastDelivered && (
+          <button
+            type="button"
+            className="btn sm"
+            style={{ marginLeft: 'auto' }}
+            title={`Continues from ${lastDelivered.title}${lastDelivered.lessons ? ', carrying what it taught' : ''}`}
+            onClick={() => onNextPlan(lastDelivered.jobId)}
+          >
+            ↺ Start the next plan
+          </button>
+        )}
+      </div>
       {ordered.map((j) => {
         const flags = flagsFor(j.facts, new Date(), money)
+        const gate = gateStatus(j.phase, j.gateAnswers, j.facts)
+        const reviewOpen =
+          j.phase === 'review' ? gate.items.filter((i) => i.key !== LESSON_KEY && !i.checked).length : 0
+        const step = loopStepOf(j.phase, reviewOpen)
+        const at = LOOP_STEPS.findIndex((s) => s.key === step)
+        const parent = j.facts.relatedTo ? byId.get(j.facts.relatedTo) : undefined
+        const done = j.phase === 'delivered'
         return (
           <button
             key={j.jobId}
@@ -527,9 +560,8 @@ function ClientProjects({
             className="card"
             style={{
               display: 'flex',
-              alignItems: 'baseline',
-              gap: 10,
-              flexWrap: 'wrap',
+              flexDirection: 'column',
+              gap: 6,
               textAlign: 'left',
               font: 'inherit',
               cursor: 'pointer',
@@ -537,29 +569,59 @@ function ClientProjects({
             }}
             onClick={() => onOpen(j.jobId)}
           >
-            <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--txt-3)' }}>{j.ref}</span>
-            <span style={{ fontWeight: 500, color: 'var(--txt)' }}>{j.title}</span>
-            <span className="chip">{PHASE_LABEL[j.phase]}</span>
-            {flags.map((f) => (
+            <span style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', width: '100%' }}>
+              <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--txt-3)' }}>{j.ref}</span>
+              <span style={{ fontWeight: 500, color: 'var(--txt)' }}>{j.title}</span>
               <span
-                key={f.key}
-                className={`flagtag ${f.tone}`}
-                title={`${f.cause} ${f.action}`}
-                style={{
-                  color:
-                    f.tone === 'crit' ? 'var(--red)' : f.tone === 'warn' ? 'var(--warn)' : 'var(--info)',
-                  borderColor: 'currentColor',
-                }}
+                className="loop-pills"
+                role="img"
+                aria-label={done ? 'Round the loop: delivered' : `On ${LOOP_STEPS[at].label} (${PHASE_LABEL[j.phase]})`}
+                title={PHASE_LABEL[j.phase]}
               >
-                {f.label}
+                {LOOP_STEPS.map((s, i) => (
+                  <span
+                    key={s.key}
+                    className={done || i < at ? 'past' : i === at ? 'now' : ''}
+                  >
+                    {s.label}
+                  </span>
+                ))}
               </span>
-            ))}
-            <span style={{ marginLeft: 'auto', fontFamily: 'var(--mono)', fontSize: 12 }}>
-              {j.total != null ? money(j.total) : '—'}
+              {flags.map((f) => (
+                <span
+                  key={f.key}
+                  className={`flagtag ${f.tone}`}
+                  title={`${f.cause} ${f.action}`}
+                  style={{
+                    color:
+                      f.tone === 'crit' ? 'var(--red)' : f.tone === 'warn' ? 'var(--warn)' : 'var(--info)',
+                    borderColor: 'currentColor',
+                  }}
+                >
+                  {f.label}
+                </span>
+              ))}
+              <span style={{ marginLeft: 'auto', fontFamily: 'var(--mono)', fontSize: 12 }}>
+                {j.total != null ? money(j.total) : '—'}
+              </span>
+              {j.facts.balanceOwed > 0 && (
+                <span style={{ fontFamily: 'var(--mono)', fontSize: 12, color: 'var(--red)' }}>
+                  {money(j.facts.balanceOwed)} owed
+                </span>
+              )}
             </span>
-            {j.facts.balanceOwed > 0 && (
-              <span style={{ fontFamily: 'var(--mono)', fontSize: 12, color: 'var(--red)' }}>
-                {money(j.facts.balanceOwed)} owed
+            {(j.lessons || parent) && (
+              <span style={{ fontSize: 12, color: 'var(--txt-2)' }}>
+                {j.lessons ? (
+                  <>
+                    <span style={{ color: 'var(--biolum)' }}>Learned:</span> {j.lessons}
+                  </>
+                ) : parent ? (
+                  <>
+                    <span style={{ color: 'var(--biolum)' }}>↺ Continues from {parent.title}.</span>
+                    {parent.lessons ? <> Carried in: {parent.lessons}</> : null}
+                  </>
+                ) : null}
               </span>
             )}
           </button>

@@ -9,6 +9,7 @@
  * see supabase.ts) never happens in the desktop build once that build stops
  * carrying Supabase secrets.
  */
+import { lessonFrom } from './loop'
 import type { ClientShelfRow, SettleInput } from './data.types'
 import { checkInDue, cleanPerson, findPerson, type PersonInput } from './people'
 import type { FrozenPrice } from './draftQuote'
@@ -624,6 +625,7 @@ export async function listJobs(shopId: string): Promise<JobListRow[]> {
   return rows.map((r) => ({
     ...toJobListRow(r, rates.minimumOrder, rates),
     gateAnswers: gates[r.id]?.[r.phase] ?? {},
+    lessons: lessonFrom(gates[r.id]?.review),
   }))
 }
 
