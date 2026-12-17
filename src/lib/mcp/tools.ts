@@ -50,6 +50,24 @@ import { basename } from 'node:path'
 import { findPlates } from '../plateSync'
 import { addPrinterLogPrint, notReady, photoForPrint } from '../printInbox'
 import { assemblyStatus } from '../madeItems'
+import { stat, open as openFile } from 'node:fs/promises'
+import { createEtsyClient, type ClientDeps, type EtsyClient } from '../etsy/client'
+import { keychainStore } from '../etsy/keychain.node'
+import { imageSize, videoSeconds } from '../etsy/media'
+import * as etsy from '../etsy/listings'
+import {
+  DEFAULT_TEXTS,
+  approvalHash,
+  blockProblems,
+  draftPayload,
+  mergeTexts,
+  parseTags,
+  requiredBlocks,
+  tagProblems,
+  titleProblems,
+  type MediaFacts,
+} from '../listing'
+import { LISTING_PATCH_FIELDS, type ProductListing, type ProductListingPatch, type ProductMediaKind } from '../data.types'
 
 export interface ToolDef {
   name: string
@@ -73,6 +91,8 @@ export const writeRefusals = [
   { what: 'take a draft in as a real project', why: 'agreeing to do work' },
   { what: 'delete a project, payment, run, part or work entry', why: 'irreversible' },
   { what: 'approve a print from the Print Inbox, or say how one came off', why: 'a person inspects the print' },
+  { what: 'publish an Etsy listing (set it active)', why: 'a person approves the listing' },
+  { what: 'delete an Etsy listing, or anything on Etsy', why: 'irreversible' },
 ] as const
 
 const str = (d: string) => ({ type: 'string', description: d })
@@ -686,6 +706,260 @@ export function buildTools(): ToolDef[] {
 /** Read-only mode drops every writing tool rather than leaving them listed
  *  and failing — a tool a model can see is a tool it will try. */
 export function toolsFor(mode: 'read' | 'write'): ToolDef[] {
-  const all = buildTools()
+  const all = [...buildTools(), ...catalogTools()]
   return mode === 'write' ? all : all.filter((t) => !t.writes)
 }
+
+
+/* ------------------------------------------------------------------ *
+ * The catalog and Etsy (CG, 17 Dec 2026)
+ *
+ * A model can describe a product, ask the engine for its price, and make
+ * or change an Etsy DRAFT. It cannot publish one -- that is a button in the
+ * app, after the person approves the exact listing -- and nothing here can
+ * delete anything on Etsy.
+ * ------------------------------------------------------------------ */
+
+/** Tests swap these for a fake Etsy and an in-memory Keychain. */
+let etsyDepsOverride: Partial<ClientDeps> | null = null
+export function setEtsyDepsForTests(d: Partial<ClientDeps> | null): void {
+  etsyDepsOverride = d
+}
+
+function etsyClient(shopId: string): EtsyClient {
+  return createEtsyClient({
+    fetch: globalThis.fetch,
+    secrets: keychainStore(),
+    onTokens: (t) =>
+      local.saveEtsyConnection(shopId, {
+        token_expires_at: new Date(t.expires_at).toISOString(),
+        refresh_expires_at: new Date(t.refresh_expires_at).toISOString(),
+      }),
+    ...etsyDepsOverride,
+  })
+}
+
+function etsyDeps(ctx: ShopContext): etsy.Deps {
+  return { client: etsyClient(ctx.shop.id), data: local, shopId: ctx.shop.id }
+}
+
+const extOf = (path: string) => (path.toLowerCase().split('.').pop() ?? '')
+
+/** What Guma can tell about a file without changing it. */
+export const nodeFiles: etsy.Files = {
+  async facts(path: string): Promise<MediaFacts> {
+    const ext = extOf(path)
+    let size = 0
+    try {
+      const st = await stat(path)
+      if (!st.isFile()) return { path, exists: false, bytes: 0, ext }
+      size = st.size
+    } catch {
+      return { path, exists: false, bytes: 0, ext }
+    }
+    const f: MediaFacts = { path, exists: true, bytes: size, ext }
+    if (['jpg', 'jpeg', 'png'].includes(ext)) {
+      const sz = imageSize(new Uint8Array(await readFile(path)))
+      f.width = sz?.width ?? null
+      f.height = sz?.height ?? null
+    } else if (['mp4', 'mov'].includes(ext) && size <= 400 * 1024 * 1024) {
+      f.durationSeconds = videoSeconds(new Uint8Array(await readFile(path)))
+    }
+    return f
+  },
+  async read(path: string) {
+    return new Uint8Array(await readFile(path))
+  },
+}
+void openFile
+
+/** A product as a model should see it: what it is, and what stops it going to Etsy. */
+async function productView(ctx: ShopContext, p: ProductListing) {
+  const t = mergeTexts((await local.loadListingTexts(ctx.shop.id)) as never)
+  const built = draftPayload(p, t)
+  const blocks = requiredBlocks(p, t)
+  return {
+    ...p,
+    required_blocks: blocks.map((b) => ({ label: b.label, text: b.text || null })),
+    missing_blocks: blockProblems(p.description_md, blocks),
+    ready_for_etsy: built.problems.length === 0,
+    problems: built.problems,
+    approved_for_publishing: !!p.publish_approved_hash && p.publish_approved_hash === approvalHash(p),
+  }
+}
+
+const PRODUCT_PROPS = {
+  product_id: str('Leave out to create a new product. From guma_products_list to change one.'),
+  name: str('The Shelf name, e.g. "Maui – hang + magnet, 1:465k". Required for a new product.'),
+  listing_title: str('Etsy title: up to 140 characters; %, :, & and + at most once each.'),
+  series_id: str('From guma_list_series, e.g. BathyTopo › Hawaiian Islands.'),
+  source_job_id: str('The project it was designed on, if any.'),
+  material_id: str('From guma_shop.'),
+  printer_id: str('From guma_shop.'),
+  grams_per_unit: num('Material per piece, grams.'),
+  print_hours_per_unit: num('Machine hours per piece.'),
+  finishing_hours_per_unit: num('Hands-on finishing hours per piece.'),
+  size_mm: { type: 'array', items: { type: 'number' }, description: '[L, W, H] in millimetres.' },
+  weight_packed_g: num('Weight packed for posting, grams.'),
+  made_to_order: bool('True when it is printed after an order. Then quantity comes from listing_quantity, not Shelf stock.'),
+  listing_quantity: num('Made to order only: how many Etsy may sell before you restock the listing.'),
+  processing_days: num('Days to make and send.'),
+  description_md: str('The whole Etsy description. It must contain every required text block word for word: see required_blocks in guma_product_get.'),
+  tags: { type: 'array', items: { type: 'string' }, description: 'Up to 13, each up to 20 characters: letters, numbers, spaces, - and \' only.' },
+  has_magnets: bool('Adds the magnet safety warning to the required blocks.'),
+  uses_copernicus: bool('Made from Copernicus data: adds the Copernicus attribution and notice to the required blocks.'),
+  when_made: { type: 'string', enum: ['made_to_order', '2020_2026'], description: 'Default: made_to_order when made_to_order is true, else 2020_2026.' },
+  etsy_taxonomy_id: str('From guma_etsy_taxonomy_search.'),
+  etsy_shipping_profile_id: str('From guma_etsy_status.'),
+  etsy_readiness_state_id: str('Processing profile, from guma_etsy_status.'),
+  etsy_return_policy_id: str('From guma_etsy_status.'),
+  photos: { type: 'array', items: { type: 'string' }, description: 'Absolute paths to JPG/PNG on this Mac, in order: the first is the hero image. Replaces the list.' },
+  videos: { type: 'array', items: { type: 'string' }, description: 'Up to 2 absolute paths to MP4/MOV, already trimmed with ffmpeg. Replaces the list.' },
+  handout: str('Absolute path to a handout file kept with the product (not sent to Etsy).'),
+  status: { type: 'string', enum: ['draft', 'ready', 'retired'], description: 'Guma\'s own status for the product. "listed" is set by Etsy, not here.' },
+}
+
+export function catalogTools(): ToolDef[] {
+  return [
+    {
+      name: 'guma_products_list',
+      description:
+        'The product catalog: every Shelf product (one row per thing a buyer can buy) with its listing fields, Shelf stock (units_left), price and Etsy state. Archived products are left out unless include_archived is true. Use guma_product_get for one product\'s media, required text blocks and what still stops it going to Etsy.',
+      inputSchema: obj({ include_archived: bool('Default false.') }),
+      handler: async (a, ctx) =>
+        (await local.listProductListings(ctx.shop.id))
+          .filter((p) => a.include_archived || !p.archived)
+          .map((p) => ({
+            product_id: p.id,
+            name: p.name,
+            listing_title: p.listing_title,
+            status: p.listing_status,
+            price: p.price,
+            units_left: p.units_left,
+            made_to_order: p.made_to_order,
+            tags: p.tags,
+            photos: p.media.filter((m) => m.kind === 'photo').length,
+            etsy_listing_id: p.etsy_listing_id,
+            etsy_state: p.etsy_state,
+          })),
+    },
+    {
+      name: 'guma_product_get',
+      description:
+        'One product in full: listing fields, media in order, the price and the engine working behind it (price_basis), the text blocks its description must contain, what still stops it going to Etsy (problems), whether the person has approved it for publishing, and its activity log of every Etsy call.',
+      inputSchema: obj({ product_id: str('From guma_products_list.') }, ['product_id']),
+      handler: async (a, ctx) => {
+        const p = await local.loadProductListing(ctx.shop.id, String(a.product_id))
+        return { ...(await productView(ctx, p)), activity: await local.listProductEvents(ctx.shop.id, p.id, 30) }
+      },
+    },
+    {
+      name: 'guma_product_upsert',
+      description:
+        'Create a product, or change one: text, tags, sizes, the inputs the pricing engine needs, Etsy profile ids, and media file paths. Refuses tags over 13 or over 20 characters, a title over 140 characters or with characters Etsy rejects, and any media path that does not exist. It takes no price: run guma_product_price for that. Changing anything a person already approved takes the approval back.',
+      inputSchema: obj(PRODUCT_PROPS),
+      writes: true,
+      handler: async (a, ctx) => {
+        const problems: string[] = []
+        const patch: ProductListingPatch = {}
+        for (const k of LISTING_PATCH_FIELDS) if (k in a && k !== 'shipping_cost' && k !== 'listing_status') (patch as any)[k] = a[k]
+        if ('source_job_id' in a) patch.design_job_id = a.source_job_id ?? null
+        if ('status' in a) patch.listing_status = a.status
+        if ('tags' in a) {
+          patch.tags = parseTags(a.tags)
+          problems.push(...tagProblems(patch.tags))
+        }
+        if ('listing_title' in a && a.listing_title != null) problems.push(...titleProblems(String(a.listing_title)))
+        if ('size_mm' in a) {
+          const s = Array.isArray(a.size_mm) ? a.size_mm.map(Number) : []
+          if (s.length !== 3 || s.some((x: number) => !(x > 0))) problems.push('size_mm is [L, W, H], three positive numbers.')
+          else [patch.size_l_mm, patch.size_w_mm, patch.size_h_mm] = s
+        }
+        const media: { kind: ProductMediaKind; path: string }[] | null =
+          'photos' in a || 'videos' in a || 'handout' in a ? [] : null
+        if (media) {
+          const current = a.product_id ? (await local.loadProductListing(ctx.shop.id, String(a.product_id))).media : []
+          const keep = (kind: ProductMediaKind) => current.filter((m) => m.kind === kind).map((m) => ({ kind, path: m.path }))
+          const list = (v: unknown, kind: ProductMediaKind) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => ({ kind, path: String(x) }))
+          media.push(...('photos' in a ? list(a.photos, 'photo') : keep('photo')))
+          media.push(...('videos' in a ? list(a.videos, 'video') : keep('video')))
+          media.push(...('handout' in a ? list(a.handout, 'handout') : keep('handout')))
+          for (const m of media) {
+            if (!m.path.startsWith('/')) problems.push(`${m.kind} path must be absolute: ${m.path}`)
+            else if (!(await nodeFiles.facts(m.path)).exists) problems.push(`${m.kind} not found: ${m.path}`)
+          }
+        }
+        if (problems.length) throw new Error(`Nothing saved:\n- ${problems.join('\n- ')}`)
+        const id = await local.saveProductListing(ctx.shop.id, a.product_id ? String(a.product_id) : null, patch)
+        if (media) await local.setProductMedia(ctx.shop.id, id, media)
+        const p = await local.loadProductListing(ctx.shop.id, id)
+        if (p.publish_approved_hash && p.publish_approved_hash !== approvalHash(p)) await local.approveProductForPublishing(ctx.shop.id, id, null)
+        return productView(ctx, await local.loadProductListing(ctx.shop.id, id))
+      },
+    },
+    {
+      name: 'guma_etsy_status',
+      description:
+        'Is Etsy connected: shop name and id, when the sign-in token runs out, and the shop\'s shipping profiles, processing profiles (readiness states) and return policies with the ids a listing needs. Reads the copy Guma saved at sign-in; refresh: true reads them from Etsy again. Never shows a key or token.',
+      inputSchema: obj({ refresh: bool('Read the profiles from Etsy again. Default false.') }),
+      handler: async (a, ctx) => {
+        const client = etsyClient(ctx.shop.id)
+        const stored = await client.stored()
+        let conn = await local.loadEtsyConnection(ctx.shop.id)
+        if (a.refresh && stored.signedIn) conn = await etsy.syncShop({ client, data: local, shopId: ctx.shop.id })
+        const connected = stored.apiKey && stored.signedIn && !!conn?.etsy_shop_id
+        return {
+          connected,
+          message: connected ? null : !stored.apiKey ? 'No Etsy keystring saved. Guma → Settings → Etsy.' : 'Etsy sign-in needed. Guma → Settings → Etsy → Connect Etsy.',
+          shop_name: conn?.etsy_shop_name ?? null,
+          shop_id: conn?.etsy_shop_id ?? null,
+          token_expires_at: stored.expiresAt ? new Date(stored.expiresAt).toISOString() : null,
+          sign_in_lasts_until: stored.refreshExpiresAt ? new Date(stored.refreshExpiresAt).toISOString() : null,
+          shipping_profiles: conn?.shipping_profiles ?? [],
+          processing_profiles: conn?.readiness_states ?? [],
+          return_policies: conn?.return_policies ?? [],
+          synced_at: conn?.synced_at ?? null,
+        }
+      },
+    },
+    {
+      name: 'guma_etsy_taxonomy_search',
+      description:
+        'Find an Etsy category (taxonomy_id) by keyword in Etsy\'s seller taxonomy, deepest matches first, e.g. "magnet", "wall decor", "map". The taxonomy is fetched from Etsy once and cached; refresh: true fetches it again.',
+      inputSchema: obj({ query: str('Words that must all appear in the category path.'), refresh: bool('Fetch the taxonomy from Etsy again.'), limit: num('Default 25.') }, ['query']),
+      handler: async (a, ctx) => {
+        let found = await local.searchEtsyTaxonomy(ctx.shop.id, String(a.query), Number(a.limit ?? 25))
+        if (a.refresh || found.cached === 0) {
+          await etsy.refreshTaxonomy(etsyDeps(ctx))
+          found = await local.searchEtsyTaxonomy(ctx.shop.id, String(a.query), Number(a.limit ?? 25))
+        }
+        return { matches: found.rows, categories_cached: found.cached, fetched_at: found.fetched_at }
+      },
+    },
+    {
+      name: 'guma_etsy_create_draft',
+      description:
+        'Create the Etsy listing for a product as a DRAFT (never active), then upload its photos in order (the first is the hero) and up to 2 videos, and save the listing id on the product. Refuses, with every reason, unless the description carries all required text blocks, the title and tags meet Etsy\'s rules, the media meets the limits, and the price came from guma_product_price. Refuses a product that already has a listing: use guma_etsy_update_draft. dry_run: true returns the exact request without calling Etsy. Publishing is done by the person in the Guma app, not by any tool.',
+      inputSchema: obj({ product_id: str(''), dry_run: bool('Return the exact payload; send nothing.') }, ['product_id']),
+      writes: true,
+      handler: async (a, ctx) => etsy.createDraft(etsyDeps(ctx), nodeFiles, String(a.product_id), { dryRun: !!a.dry_run }),
+    },
+    {
+      name: 'guma_etsy_update_draft',
+      description:
+        'Push a product\'s changes (title, description, tags, category, profiles, price, quantity) to its existing Etsy listing, with a before/after diff of every field. Text goes through updateListing, price and quantity through Etsy\'s inventory call. media: true also uploads the product\'s photos and videos again (Etsy keeps the old ones until the person removes them there). Same checks as create. dry_run: true shows the diff and requests without sending. Never changes whether a listing is published.',
+      inputSchema: obj({ product_id: str(''), dry_run: bool('Show the diff; send nothing.'), media: bool('Also upload photos and videos.') }, ['product_id']),
+      writes: true,
+      handler: async (a, ctx) => etsy.updateDraft(etsyDeps(ctx), nodeFiles, String(a.product_id), { dryRun: !!a.dry_run, media: !!a.media }),
+    },
+    {
+      name: 'guma_etsy_get_listing',
+      description:
+        'Read a product\'s Etsy listing back -- state, url, price, quantity, tags, images and videos -- and bring the product\'s Etsy state up to date in Guma. Use after creating or updating a draft, to confirm what Etsy actually has.',
+      inputSchema: obj({ product_id: str('') }, ['product_id']),
+      writes: true,
+      handler: async (a, ctx) => etsy.getListing(etsyDeps(ctx), String(a.product_id)),
+    },
+  ]
+}
+void DEFAULT_TEXTS

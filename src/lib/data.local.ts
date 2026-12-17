@@ -28,6 +28,7 @@ import { matchShelfPhotos as pickShelfPhotos, type PhotoProduct, type PhotoHave,
 import { describePartEdit, describeProjectEdits, type ProjectBefore } from './edits'
 import Database from '@tauri-apps/plugin-sql'
 import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
+import { listingFromRow, listingPatchColumns, parseJsonList, type EtsyConnectionRow, type EtsyTaxonomyRow, type ProductEtsyPatch, type ProductEventRow, type ProductListing, type ProductListingPatch, type ProductMediaKind, type ProductMediaRow } from './data.types'
 import { spoolSaveError, validateSpool } from './spools'
 import { round2, type MaterialRef, type PrinterRef } from './pricing'
 import { feeFor } from './selling'
@@ -5837,4 +5838,233 @@ export async function runPhotoRefs(shopId: string, jobId: string): Promise<Recor
     [jobId, shopId],
   )
   return Object.fromEntries(rows.map((r) => [r.run_id, r.inbox_id]))
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Etsy listings (0053)
+ * ------------------------------------------------------------------ */
+
+const nowIso = () => new Date().toISOString()
+
+async function unitsLeftByProduct(shopId: string, productId?: string): Promise<Map<string, number>> {
+  const d = await db()
+  const rows = await d.select<{ product_id: string; n: number | null }[]>(
+    `select product_id, sum(units_left) as n from batch_stock where shop_id = ?${productId ? ' and product_id = ?' : ''} group by product_id`,
+    productId ? [shopId, productId] : [shopId],
+  )
+  return new Map(rows.map((r) => [r.product_id, Number(r.n ?? 0)]))
+}
+
+async function mediaByProduct(shopId: string, productId?: string): Promise<Map<string, ProductMediaRow[]>> {
+  const d = await db()
+  const rows = await d.select<(ProductMediaRow & { product_id: string })[]>(
+    `select id, product_id, kind, path, sort from product_media where shop_id = ?${productId ? ' and product_id = ?' : ''} order by sort, created_at, rowid`,
+    productId ? [shopId, productId] : [shopId],
+  )
+  const out = new Map<string, ProductMediaRow[]>()
+  for (const r of rows) out.set(r.product_id, [...(out.get(r.product_id) ?? []), { id: r.id, kind: r.kind, path: r.path, sort: Number(r.sort) }])
+  return out
+}
+
+/** Every Shelf product with its listing fields, archived last. */
+export async function listProductListings(shopId: string): Promise<ProductListing[]> {
+  const d = await db()
+  const [rows, left, media] = await Promise.all([
+    d.select<Record<string, unknown>[]>('select * from products where shop_id = ? order by archived, name', [shopId]),
+    unitsLeftByProduct(shopId),
+    mediaByProduct(shopId),
+  ])
+  return rows.map((r) => listingFromRow(r, left.get(String(r.id)) ?? 0, media.get(String(r.id)) ?? []))
+}
+
+export async function loadProductListing(shopId: string, productId: string): Promise<ProductListing> {
+  const d = await db()
+  const [r] = await d.select<Record<string, unknown>[]>('select * from products where id = ? and shop_id = ?', [productId, shopId])
+  if (!r) throw new Error(`No product ${productId}. guma_products_list shows the ids.`)
+  const left = await unitsLeftByProduct(shopId, productId)
+  const media = await mediaByProduct(shopId, productId)
+  return listingFromRow(r, left.get(productId) ?? 0, media.get(productId) ?? [])
+}
+
+/**
+ * Create a product (productId null: a name is required) or change one.
+ * Any change to what was approved clears the approval: the person approved
+ * a listing, not a product id.
+ */
+export async function saveProductListing(shopId: string, productId: string | null, patch: ProductListingPatch): Promise<string> {
+  const d = await db()
+  const cols = listingPatchColumns(patch, (b) => (b ? 1 : 0))
+  const id = productId ?? uuid()
+  if (!productId) {
+    if (!cols.name) throw new Error('A new product needs a name.')
+    await d.execute('insert into products (id, shop_id, name, design_job_id) values (?, ?, ?, ?)', [id, shopId, cols.name, cols.design_job_id ?? null])
+  } else {
+    const [x] = await d.select<{ id: string }[]>('select id from products where id = ? and shop_id = ?', [id, shopId])
+    if (!x) throw new Error(`No product ${id}.`)
+  }
+  const keys = Object.keys(cols)
+  if (!keys.length) return id
+  await d.execute(
+    `update products set ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? where id = ? and shop_id = ?`,
+    [...keys.map((k) => cols[k]), nowIso(), id, shopId],
+  )
+  return id
+}
+
+/** Replace a product's media with this list, in this order. */
+export async function setProductMedia(shopId: string, productId: string, media: { kind: ProductMediaKind; path: string }[]): Promise<void> {
+  const d = await db()
+  const [x] = await d.select<{ id: string }[]>('select id from products where id = ? and shop_id = ?', [productId, shopId])
+  if (!x) throw new Error(`No product ${productId}.`)
+  await d.execute('delete from product_media where product_id = ? and shop_id = ?', [productId, shopId])
+  let sort = 0
+  for (const m of media) {
+    if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
+    const path = String(m.path ?? '').trim()
+    if (!path) continue
+    await d.execute('insert into product_media (id, shop_id, product_id, kind, path, sort) values (?, ?, ?, ?, ?, ?)', [uuid(), shopId, productId, m.kind, path, (sort += 1)])
+  }
+  await d.execute('update products set updated_at = ? where id = ?', [nowIso(), productId])
+}
+
+/** Etsy's side of a product: written only after an Etsy call, or by pricing. */
+export async function setProductEtsy(shopId: string, productId: string, patch: ProductEtsyPatch): Promise<void> {
+  const d = await db()
+  const cols: Record<string, unknown> = {}
+  for (const k of ['etsy_listing_id', 'etsy_state', 'etsy_last_synced_at', 'listing_status', 'price'] as const) if (k in patch) cols[k] = patch[k] ?? null
+  if ('price_basis' in patch) cols.price_basis = patch.price_basis == null ? null : JSON.stringify(patch.price_basis)
+  const keys = Object.keys(cols)
+  if (!keys.length) return
+  await d.execute(`update products set ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? where id = ? and shop_id = ?`, [
+    ...keys.map((k) => cols[k]),
+    nowIso(),
+    productId,
+    shopId,
+  ])
+}
+
+/** The person's "Approve for publishing", or taking it back (hash null). */
+export async function approveProductForPublishing(shopId: string, productId: string, hash: string | null): Promise<void> {
+  const d = await db()
+  await d.execute('update products set publish_approved_at = ?, publish_approved_hash = ? where id = ? and shop_id = ?', [
+    hash ? nowIso() : null,
+    hash,
+    productId,
+    shopId,
+  ])
+}
+
+export async function logProductEvent(
+  shopId: string,
+  productId: string,
+  ev: { tool: string; listingId?: string | null; result: string; detail?: string | null },
+): Promise<void> {
+  const d = await db()
+  await d.execute('insert into product_events (id, shop_id, product_id, tool, listing_id, result, detail) values (?, ?, ?, ?, ?, ?, ?)', [
+    uuid(),
+    shopId,
+    productId,
+    ev.tool,
+    ev.listingId ?? null,
+    ev.result,
+    ev.detail ?? null,
+  ])
+}
+
+export async function listProductEvents(shopId: string, productId: string, limit = 50): Promise<ProductEventRow[]> {
+  const d = await db()
+  return d.select<ProductEventRow[]>(
+    'select id, at, tool, listing_id, result, detail from product_events where shop_id = ? and product_id = ? order by at desc, rowid desc limit ?',
+    [shopId, productId, limit],
+  )
+}
+
+export async function loadEtsyConnection(shopId: string): Promise<EtsyConnectionRow | null> {
+  const d = await db()
+  const [r] = await d.select<Record<string, any>[]>('select * from etsy_connection where shop_id = ?', [shopId])
+  if (!r) return null
+  return {
+    etsy_user_id: r.etsy_user_id ?? null,
+    etsy_shop_id: r.etsy_shop_id ?? null,
+    etsy_shop_name: r.etsy_shop_name ?? null,
+    token_expires_at: r.token_expires_at ?? null,
+    refresh_expires_at: r.refresh_expires_at ?? null,
+    connected_at: r.connected_at ?? null,
+    shipping_profiles: parseJsonList(r.shipping_profiles),
+    readiness_states: parseJsonList(r.readiness_states),
+    return_policies: parseJsonList(r.return_policies),
+    synced_at: r.synced_at ?? null,
+  }
+}
+
+export async function saveEtsyConnection(shopId: string, patch: Partial<EtsyConnectionRow>): Promise<void> {
+  const d = await db()
+  await d.execute('insert into etsy_connection (shop_id) values (?) on conflict (shop_id) do nothing', [shopId])
+  const cols: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(patch)) {
+    if (!['etsy_user_id', 'etsy_shop_id', 'etsy_shop_name', 'token_expires_at', 'refresh_expires_at', 'connected_at', 'shipping_profiles', 'readiness_states', 'return_policies', 'synced_at'].includes(k)) continue
+    cols[k] = Array.isArray(v) ? JSON.stringify(v) : (v ?? null)
+  }
+  const keys = Object.keys(cols)
+  if (!keys.length) return
+  await d.execute(`update etsy_connection set ${keys.map((k) => `${k} = ?`).join(', ')} where shop_id = ?`, [...keys.map((k) => cols[k]), shopId])
+}
+
+/** Forget the connected shop. The Keychain items are removed by the caller. */
+export async function clearEtsyConnection(shopId: string): Promise<void> {
+  const d = await db()
+  await d.execute('delete from etsy_connection where shop_id = ?', [shopId])
+}
+
+export async function loadListingTexts(shopId: string): Promise<Record<string, unknown> | null> {
+  const d = await db()
+  const [r] = await d.select<Record<string, unknown>[]>('select * from listing_texts where shop_id = ?', [shopId])
+  return r ?? null
+}
+
+const LISTING_TEXT_COLS = [
+  'credits_all', 'pacioos_ack', 'copernicus_attribution', 'copernicus_notice', 'ai_disclosure', 'magnet_warning',
+  'not_navigation', 'photo_min_long_px', 'photo_max_count', 'video_min_seconds', 'video_max_seconds', 'video_max_mb',
+  'video_max_count', 'default_shipping_cost', 'etsy_channel_id',
+]
+
+/** Save the shop's listing texts. A null puts the default back. */
+export async function saveListingTexts(shopId: string, patch: Record<string, unknown>): Promise<void> {
+  const d = await db()
+  await d.execute('insert into listing_texts (shop_id) values (?) on conflict (shop_id) do nothing', [shopId])
+  const keys = Object.keys(patch).filter((k) => LISTING_TEXT_COLS.includes(k))
+  if (!keys.length) return
+  await d.execute(`update listing_texts set ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? where shop_id = ?`, [
+    ...keys.map((k) => (patch[k] === '' && !/^(credits|pacioos|copernicus|ai_|magnet|not_)/.test(k) ? null : (patch[k] ?? null))),
+    nowIso(),
+    shopId,
+  ])
+}
+
+export async function replaceEtsyTaxonomy(shopId: string, rows: EtsyTaxonomyRow[]): Promise<void> {
+  const d = await db()
+  await d.execute('delete from etsy_taxonomy where shop_id = ?', [shopId])
+  for (const r of rows)
+    await d.execute('insert into etsy_taxonomy (shop_id, taxonomy_id, parent_id, name, path, level) values (?, ?, ?, ?, ?, ?)', [
+      shopId,
+      r.taxonomy_id,
+      r.parent_id,
+      r.name,
+      r.path,
+      r.level,
+    ])
+}
+
+/** Categories whose name or path holds every word, deepest first. */
+export async function searchEtsyTaxonomy(shopId: string, query: string, limit = 25): Promise<{ rows: EtsyTaxonomyRow[]; cached: number; fetched_at: string | null }> {
+  const d = await db()
+  const [c] = await d.select<{ n: number; at: string | null }[]>('select count(*) as n, max(fetched_at) as at from etsy_taxonomy where shop_id = ?', [shopId])
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)
+  const where = words.map(() => 'lower(path) like ?').join(' and ')
+  const rows = await d.select<EtsyTaxonomyRow[]>(
+    `select taxonomy_id, parent_id, name, path, level from etsy_taxonomy where shop_id = ?${where ? ' and ' + where : ''} order by level desc, path limit ?`,
+    [shopId, ...words.map((w) => `%${w}%`), limit],
+  )
+  return { rows, cached: Number(c?.n ?? 0), fetched_at: c?.at ?? null }
 }

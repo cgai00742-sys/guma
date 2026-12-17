@@ -27,6 +27,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import EtsyListing from './EtsyListing'
 import {
   deleteBatch,
   deleteProduct,
@@ -497,6 +498,11 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
                               void editProduct(() => coverProductPhoto(ctx.shop.id, id), 'Cover picture set.')
                             }
                             onError={setError}
+                          />
+                          <EtsyListing
+                            ctx={ctx}
+                            productId={product.id}
+                            unitCost={product.batches[0]?.unit_cost ?? null}
                           />
                           <Batches
                             product={product}

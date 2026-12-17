@@ -1999,3 +1999,270 @@ export function checkPhotoData(data: string): void {
   if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(data)) throw new Error('That is not a photo Guma can keep (JPEG, PNG or WebP).')
   if (data.length > 2_500_000) throw new Error('That photo is too big to keep — resize it to about 1280 pixels wide first.')
 }
+
+/* ------------------------------------------------------------------ *
+ * Etsy listings (0053). A listing is a Shelf product with more said
+ * about it; see src/lib/listing.ts for the rules it must meet.
+ * ------------------------------------------------------------------ */
+
+export type EtsyState = 'none' | 'draft' | 'active' | 'inactive' | 'sold_out'
+export type ListingStatus = 'draft' | 'ready' | 'listed' | 'retired'
+export type ProductMediaKind = 'photo' | 'video' | 'handout'
+
+export interface ProductMediaRow {
+  id: string
+  kind: ProductMediaKind
+  path: string
+  sort: number
+}
+
+export interface ProductEventRow {
+  id: string
+  at: string
+  tool: string
+  listing_id: string | null
+  result: string
+  detail: string | null
+}
+
+/** A Shelf product with its listing fields. Shape of src/lib/listing.ts's
+ *  ListingFields, plus what the app and the pricing need. */
+export interface ProductListing {
+  id: string
+  name: string
+  archived: boolean
+  design_job_id: string | null
+  listing_title: string | null
+  series_id: string | null
+  material_id: string | null
+  printer_id: string | null
+  grams_per_unit: number | null
+  print_hours_per_unit: number | null
+  finishing_hours_per_unit: number | null
+  size_l_mm: number | null
+  size_w_mm: number | null
+  size_h_mm: number | null
+  weight_packed_g: number | null
+  price: number | null
+  price_basis: unknown | null
+  shipping_cost: number | null
+  made_to_order: boolean
+  listing_quantity: number | null
+  /** Shelf stock: units free to sell (batches minus sold, given, held). */
+  units_left: number
+  processing_days: number | null
+  description_md: string | null
+  tags: string[]
+  has_magnets: boolean
+  uses_copernicus: boolean
+  when_made: string | null
+  etsy_taxonomy_id: string | null
+  etsy_shipping_profile_id: string | null
+  etsy_readiness_state_id: string | null
+  etsy_return_policy_id: string | null
+  etsy_listing_id: string | null
+  etsy_state: EtsyState
+  etsy_last_synced_at: string | null
+  listing_status: ListingStatus
+  publish_approved_at: string | null
+  publish_approved_hash: string | null
+  updated_at: string | null
+  created_at: string
+  media: ProductMediaRow[]
+}
+
+/** What a person or a tool may change. Etsy's own state is set only by the
+ *  Etsy calls (setProductEtsy), approval only by the app. */
+export interface ProductListingPatch {
+  name?: string
+  listing_title?: string | null
+  series_id?: string | null
+  design_job_id?: string | null
+  material_id?: string | null
+  printer_id?: string | null
+  grams_per_unit?: number | null
+  print_hours_per_unit?: number | null
+  finishing_hours_per_unit?: number | null
+  size_l_mm?: number | null
+  size_w_mm?: number | null
+  size_h_mm?: number | null
+  weight_packed_g?: number | null
+  shipping_cost?: number | null
+  made_to_order?: boolean
+  listing_quantity?: number | null
+  processing_days?: number | null
+  description_md?: string | null
+  tags?: string[]
+  has_magnets?: boolean
+  uses_copernicus?: boolean
+  when_made?: string | null
+  etsy_taxonomy_id?: string | null
+  etsy_shipping_profile_id?: string | null
+  etsy_readiness_state_id?: string | null
+  etsy_return_policy_id?: string | null
+  listing_status?: ListingStatus
+}
+
+export const LISTING_PATCH_FIELDS = [
+  'name', 'listing_title', 'series_id', 'design_job_id', 'material_id', 'printer_id', 'grams_per_unit',
+  'print_hours_per_unit', 'finishing_hours_per_unit', 'size_l_mm', 'size_w_mm', 'size_h_mm',
+  'weight_packed_g', 'shipping_cost', 'made_to_order', 'listing_quantity', 'processing_days',
+  'description_md', 'tags', 'has_magnets', 'uses_copernicus', 'when_made', 'etsy_taxonomy_id',
+  'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'listing_status',
+] as const satisfies readonly (keyof ProductListingPatch)[]
+
+export interface ProductEtsyPatch {
+  etsy_listing_id?: string | null
+  etsy_state?: EtsyState
+  etsy_last_synced_at?: string | null
+  listing_status?: ListingStatus
+  price?: number | null
+  price_basis?: unknown | null
+}
+
+export interface EtsyProfile {
+  id: string
+  title: string
+  /** Anything else worth showing: processing days, return window. */
+  detail?: string
+}
+
+export interface EtsyConnectionRow {
+  etsy_user_id: string | null
+  etsy_shop_id: string | null
+  etsy_shop_name: string | null
+  token_expires_at: string | null
+  refresh_expires_at: string | null
+  connected_at: string | null
+  shipping_profiles: EtsyProfile[]
+  readiness_states: EtsyProfile[]
+  return_policies: EtsyProfile[]
+  synced_at: string | null
+}
+
+export interface EtsyTaxonomyRow {
+  taxonomy_id: string
+  parent_id: string | null
+  name: string
+  path: string
+  level: number
+}
+
+/** A JSON column read back, or the fallback when it is not valid JSON. */
+export function parseJsonList<T>(v: unknown, fallback: T[] = []): T[] {
+  if (Array.isArray(v)) return v as T[]
+  if (typeof v !== 'string' || !v) return fallback
+  try {
+    const x = JSON.parse(v)
+    return Array.isArray(x) ? (x as T[]) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+const strOrNull = (v: unknown): string | null => (v === null || v === undefined || String(v).trim() === '' ? null : String(v))
+
+/** A products row (either backend) as a ProductListing. */
+export function listingFromRow(r: Record<string, any>, unitsLeft: number, media: ProductMediaRow[]): ProductListing {
+  let basis: unknown = null
+  if (r.price_basis) {
+    try {
+      basis = typeof r.price_basis === 'string' ? JSON.parse(r.price_basis) : r.price_basis
+    } catch {
+      basis = null
+    }
+  }
+  return {
+    id: String(r.id),
+    name: String(r.name ?? ''),
+    archived: !!Number(r.archived ?? 0) || r.archived === true,
+    design_job_id: strOrNull(r.design_job_id),
+    listing_title: strOrNull(r.listing_title),
+    series_id: strOrNull(r.series_id),
+    material_id: strOrNull(r.material_id),
+    printer_id: strOrNull(r.printer_id),
+    grams_per_unit: numOrNull(r.grams_per_unit),
+    print_hours_per_unit: numOrNull(r.print_hours_per_unit),
+    finishing_hours_per_unit: numOrNull(r.finishing_hours_per_unit),
+    size_l_mm: numOrNull(r.size_l_mm),
+    size_w_mm: numOrNull(r.size_w_mm),
+    size_h_mm: numOrNull(r.size_h_mm),
+    weight_packed_g: numOrNull(r.weight_packed_g),
+    price: numOrNull(r.price),
+    price_basis: basis,
+    shipping_cost: numOrNull(r.shipping_cost),
+    made_to_order: r.made_to_order === true || Number(r.made_to_order) === 1,
+    listing_quantity: numOrNull(r.listing_quantity),
+    units_left: Math.max(0, Number(unitsLeft) || 0),
+    processing_days: numOrNull(r.processing_days),
+    description_md: r.description_md ?? null,
+    tags: parseJsonList<string>(r.tags).map(String),
+    has_magnets: r.has_magnets === true || Number(r.has_magnets) === 1,
+    uses_copernicus: r.uses_copernicus === true || Number(r.uses_copernicus) === 1,
+    when_made: strOrNull(r.when_made),
+    etsy_taxonomy_id: strOrNull(r.etsy_taxonomy_id),
+    etsy_shipping_profile_id: strOrNull(r.etsy_shipping_profile_id),
+    etsy_readiness_state_id: strOrNull(r.etsy_readiness_state_id),
+    etsy_return_policy_id: strOrNull(r.etsy_return_policy_id),
+    etsy_listing_id: strOrNull(r.etsy_listing_id),
+    etsy_state: (r.etsy_state ?? 'none') as EtsyState,
+    etsy_last_synced_at: strOrNull(r.etsy_last_synced_at),
+    listing_status: (r.listing_status ?? 'draft') as ListingStatus,
+    publish_approved_at: strOrNull(r.publish_approved_at),
+    publish_approved_hash: strOrNull(r.publish_approved_hash),
+    updated_at: strOrNull(r.updated_at),
+    created_at: String(r.created_at ?? ''),
+    media: [...media].sort((a, b) => (a.kind === b.kind ? a.sort - b.sort : a.kind.localeCompare(b.kind))),
+  }
+}
+
+/**
+ * A patch as column values. Booleans become 0/1 on the desktop (`asBool`
+ * says how), tags become JSON text. Unknown keys are dropped: the list of
+ * what may be changed is LISTING_PATCH_FIELDS, nothing else.
+ */
+export function listingPatchColumns(p: ProductListingPatch, asBool: (b: boolean) => unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const k of LISTING_PATCH_FIELDS) {
+    if (!(k in p)) continue
+    const v = (p as Record<string, unknown>)[k]
+    if (k === 'name') {
+      const name = String(v ?? '').trim()
+      if (!name) throw new Error('A product needs a name.')
+      out.name = name
+    } else if (k === 'tags') out.tags = JSON.stringify((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))
+    else if (k === 'made_to_order' || k === 'has_magnets' || k === 'uses_copernicus') out[k] = asBool(!!v)
+    else if (k === 'listing_status') {
+      if (!['draft', 'ready', 'listed', 'retired'].includes(String(v))) throw new Error(`listing_status must be draft, ready, listed or retired.`)
+      out[k] = v
+    } else if (/_mm$|_g$|_unit$|^shipping_cost$/.test(k)) {
+      const n = numOrNull(v)
+      if (n !== null && n < 0) throw new Error(`${k} cannot be negative.`)
+      out[k] = n
+    } else if (k === 'listing_quantity' || k === 'processing_days') {
+      const n = numOrNull(v)
+      if (n !== null && (n < 0 || !Number.isInteger(n))) throw new Error(`${k} must be a whole number, not below zero.`)
+      out[k] = n
+    } else out[k] = strOrNull(v)
+  }
+  return out
+}
+
+/** Profiles as the app shows them, from Etsy's JSON. */
+export function profilesFrom(kind: 'shipping' | 'readiness' | 'returns', results: any[]): EtsyProfile[] {
+  return (results ?? []).map((x) => {
+    if (kind === 'shipping') {
+      const days = x.min_processing_days != null ? ` · ${x.min_processing_days}–${x.max_processing_days} days` : ''
+      return { id: String(x.shipping_profile_id), title: String(x.title ?? 'Shipping profile'), detail: `${x.origin_country_iso ?? ''}${days}`.trim() }
+    }
+    if (kind === 'readiness') {
+      const id = x.readiness_state_definition_id ?? x.readiness_state_id ?? x.id
+      const min = x.min_processing_days ?? x.min_processing_time
+      const max = x.max_processing_days ?? x.max_processing_time
+      return { id: String(id), title: String(x.readiness_state ?? 'processing'), detail: min != null ? `${min}–${max} days` : undefined }
+    }
+    const window = x.accepts_returns ? `returns within ${x.return_deadline} days` : 'no returns'
+    return { id: String(x.return_policy_id), title: x.accepts_exchanges ? `${window}, exchanges` : window, detail: x.accepts_returns ? 'returns accepted' : undefined }
+  })
+}

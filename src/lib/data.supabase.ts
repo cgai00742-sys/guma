@@ -15,6 +15,7 @@ import { checkInDue, cleanPerson, findPerson, type PersonInput } from './people'
 import type { FrozenPrice } from './draftQuote'
 import { describePartEdit, describeProjectEdits, type ProjectBefore } from './edits'
 import { supabase } from './supabase'
+import { listingFromRow, listingPatchColumns, parseJsonList, type EtsyConnectionRow, type EtsyTaxonomyRow, type ProductEtsyPatch, type ProductEventRow, type ProductListing, type ProductListingPatch, type ProductMediaKind, type ProductMediaRow } from './data.types'
 import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
 import { spoolSaveError, validateSpool } from './spools'
 import { round2, type MaterialRef, type PrinterRef } from './pricing'
@@ -4907,4 +4908,160 @@ export async function runPhotoRefs(shopId: string, jobId: string): Promise<Recor
   const { data: rows, error: e2 } = await supabase.from('print_inbox').select('id, run_id, print_inbox_photos(id)').eq('shop_id', shopId).in('run_id', ids)
   if (e2) throw e2
   return Object.fromEntries(((rows ?? []) as any[]).filter((r) => (r.print_inbox_photos ?? []).length > 0).map((r) => [r.run_id, r.id]))
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Etsy listings (0056). The rows, so the web build reads the same shop.
+ * The Etsy calls themselves need the Mac (Keychain, files on disk) and
+ * run only from the desktop app and its MCP server.
+ * ------------------------------------------------------------------ */
+
+const listingNow = () => new Date().toISOString()
+const must = <T,>(r: { data: T; error: unknown }): T => {
+  if (r.error) throw r.error
+  return r.data
+}
+
+async function hostedUnitsLeft(shopId: string, productId?: string): Promise<Map<string, number>> {
+  let q = supabase.from('batch_stock').select('product_id, units_left').eq('shop_id', shopId)
+  if (productId) q = q.eq('product_id', productId)
+  const rows = must(await q) as { product_id: string; units_left: number }[]
+  const out = new Map<string, number>()
+  for (const r of rows ?? []) out.set(r.product_id, (out.get(r.product_id) ?? 0) + Number(r.units_left ?? 0))
+  return out
+}
+
+async function hostedMedia(shopId: string, productId?: string): Promise<Map<string, ProductMediaRow[]>> {
+  let q = supabase.from('product_media').select('id, product_id, kind, path, sort').eq('shop_id', shopId).order('sort')
+  if (productId) q = q.eq('product_id', productId)
+  const rows = must(await q) as (ProductMediaRow & { product_id: string })[]
+  const out = new Map<string, ProductMediaRow[]>()
+  for (const r of rows ?? []) out.set(r.product_id, [...(out.get(r.product_id) ?? []), { id: r.id, kind: r.kind, path: r.path, sort: Number(r.sort) }])
+  return out
+}
+
+/** See data.local.ts's listProductListings. */
+export async function listProductListings(shopId: string): Promise<ProductListing[]> {
+  const rows = must(await supabase.from('products').select('*').eq('shop_id', shopId).order('archived').order('name')) as Record<string, unknown>[]
+  const [left, media] = await Promise.all([hostedUnitsLeft(shopId), hostedMedia(shopId)])
+  return (rows ?? []).map((r) => listingFromRow(r, left.get(String(r.id)) ?? 0, media.get(String(r.id)) ?? []))
+}
+
+/** See data.local.ts's loadProductListing. */
+export async function loadProductListing(shopId: string, productId: string): Promise<ProductListing> {
+  const r = must(await supabase.from('products').select('*').eq('id', productId).eq('shop_id', shopId).maybeSingle()) as Record<string, unknown> | null
+  if (!r) throw new Error(`No product ${productId}.`)
+  const [left, media] = await Promise.all([hostedUnitsLeft(shopId, productId), hostedMedia(shopId, productId)])
+  return listingFromRow(r, left.get(productId) ?? 0, media.get(productId) ?? [])
+}
+
+/** See data.local.ts's saveProductListing. */
+export async function saveProductListing(shopId: string, productId: string | null, patch: ProductListingPatch): Promise<string> {
+  const cols = listingPatchColumns(patch, (b) => b)
+  if (!productId) {
+    if (!cols.name) throw new Error('A new product needs a name.')
+    const row = must(await supabase.from('products').insert({ shop_id: shopId, ...cols, updated_at: listingNow() }).select('id').single()) as { id: string }
+    return row.id
+  }
+  if (Object.keys(cols).length) must(await supabase.from('products').update({ ...cols, updated_at: listingNow() }).eq('id', productId).eq('shop_id', shopId))
+  return productId
+}
+
+/** See data.local.ts's setProductMedia. */
+export async function setProductMedia(shopId: string, productId: string, media: { kind: ProductMediaKind; path: string }[]): Promise<void> {
+  must(await supabase.from('product_media').delete().eq('product_id', productId).eq('shop_id', shopId))
+  const rows = media
+    .filter((m) => String(m.path ?? '').trim())
+    .map((m, i) => {
+      if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
+      return { shop_id: shopId, product_id: productId, kind: m.kind, path: m.path.trim(), sort: i + 1 }
+    })
+  if (rows.length) must(await supabase.from('product_media').insert(rows))
+  must(await supabase.from('products').update({ updated_at: listingNow() }).eq('id', productId).eq('shop_id', shopId))
+}
+
+/** See data.local.ts's setProductEtsy. */
+export async function setProductEtsy(shopId: string, productId: string, patch: ProductEtsyPatch): Promise<void> {
+  const row: Record<string, unknown> = {}
+  for (const k of ['etsy_listing_id', 'etsy_state', 'etsy_last_synced_at', 'listing_status', 'price'] as const) if (k in patch) row[k] = patch[k] ?? null
+  if ('price_basis' in patch) row.price_basis = patch.price_basis == null ? null : JSON.stringify(patch.price_basis)
+  if (!Object.keys(row).length) return
+  must(await supabase.from('products').update({ ...row, updated_at: listingNow() }).eq('id', productId).eq('shop_id', shopId))
+}
+
+/** See data.local.ts's approveProductForPublishing. */
+export async function approveProductForPublishing(shopId: string, productId: string, hash: string | null): Promise<void> {
+  must(await supabase.from('products').update({ publish_approved_at: hash ? listingNow() : null, publish_approved_hash: hash }).eq('id', productId).eq('shop_id', shopId))
+}
+
+/** See data.local.ts's logProductEvent. */
+export async function logProductEvent(
+  shopId: string,
+  productId: string,
+  ev: { tool: string; listingId?: string | null; result: string; detail?: string | null },
+): Promise<void> {
+  must(await supabase.from('product_events').insert({ shop_id: shopId, product_id: productId, tool: ev.tool, listing_id: ev.listingId ?? null, result: ev.result, detail: ev.detail ?? null }))
+}
+
+/** See data.local.ts's listProductEvents. */
+export async function listProductEvents(shopId: string, productId: string, limit = 50): Promise<ProductEventRow[]> {
+  return (must(
+    await supabase.from('product_events').select('id, at, tool, listing_id, result, detail').eq('shop_id', shopId).eq('product_id', productId).order('at', { ascending: false }).limit(limit),
+  ) ?? []) as ProductEventRow[]
+}
+
+/** See data.local.ts's loadEtsyConnection. */
+export async function loadEtsyConnection(shopId: string): Promise<EtsyConnectionRow | null> {
+  const r = must(await supabase.from('etsy_connection').select('*').eq('shop_id', shopId).maybeSingle()) as Record<string, any> | null
+  if (!r) return null
+  return {
+    etsy_user_id: r.etsy_user_id ?? null,
+    etsy_shop_id: r.etsy_shop_id ?? null,
+    etsy_shop_name: r.etsy_shop_name ?? null,
+    token_expires_at: r.token_expires_at ?? null,
+    refresh_expires_at: r.refresh_expires_at ?? null,
+    connected_at: r.connected_at ?? null,
+    shipping_profiles: parseJsonList(r.shipping_profiles),
+    readiness_states: parseJsonList(r.readiness_states),
+    return_policies: parseJsonList(r.return_policies),
+    synced_at: r.synced_at ?? null,
+  }
+}
+
+/** See data.local.ts's saveEtsyConnection. */
+export async function saveEtsyConnection(shopId: string, patch: Partial<EtsyConnectionRow>): Promise<void> {
+  const row: Record<string, unknown> = { shop_id: shopId }
+  for (const [k, v] of Object.entries(patch)) row[k] = Array.isArray(v) ? JSON.stringify(v) : (v ?? null)
+  must(await supabase.from('etsy_connection').upsert(row, { onConflict: 'shop_id' }))
+}
+
+/** See data.local.ts's clearEtsyConnection. */
+export async function clearEtsyConnection(shopId: string): Promise<void> {
+  must(await supabase.from('etsy_connection').delete().eq('shop_id', shopId))
+}
+
+/** See data.local.ts's loadListingTexts. */
+export async function loadListingTexts(shopId: string): Promise<Record<string, unknown> | null> {
+  return (must(await supabase.from('listing_texts').select('*').eq('shop_id', shopId).maybeSingle()) as Record<string, unknown> | null) ?? null
+}
+
+/** See data.local.ts's saveListingTexts. */
+export async function saveListingTexts(shopId: string, patch: Record<string, unknown>): Promise<void> {
+  must(await supabase.from('listing_texts').upsert({ shop_id: shopId, ...patch, updated_at: listingNow() }, { onConflict: 'shop_id' }))
+}
+
+/** See data.local.ts's replaceEtsyTaxonomy. */
+export async function replaceEtsyTaxonomy(shopId: string, rows: EtsyTaxonomyRow[]): Promise<void> {
+  must(await supabase.from('etsy_taxonomy').delete().eq('shop_id', shopId))
+  for (let i = 0; i < rows.length; i += 500) must(await supabase.from('etsy_taxonomy').insert(rows.slice(i, i + 500).map((r) => ({ shop_id: shopId, ...r }))))
+}
+
+/** See data.local.ts's searchEtsyTaxonomy. */
+export async function searchEtsyTaxonomy(shopId: string, query: string, limit = 25): Promise<{ rows: EtsyTaxonomyRow[]; cached: number; fetched_at: string | null }> {
+  let q = supabase.from('etsy_taxonomy').select('taxonomy_id, parent_id, name, path, level', { count: 'exact' }).eq('shop_id', shopId)
+  for (const w of query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)) q = q.ilike('path', `%${w}%`)
+  const res = await q.order('level', { ascending: false }).order('path').limit(limit)
+  if (res.error) throw res.error
+  return { rows: (res.data ?? []) as EtsyTaxonomyRow[], cached: res.count ?? 0, fetched_at: null }
 }

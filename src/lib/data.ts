@@ -1001,3 +1001,51 @@ export async function getSpoolPhoto(shopId: string, spoolId: string): Promise<st
 export async function listMaterialRuns(shopId: string): Promise<MaterialRunAt[]> {
   return (await backend()).listMaterialRuns(shopId)
 }
+
+
+/* Etsy listings (0053) -- see data.local.ts. */
+export async function listProductListings(shopId: string): Promise<import('./data.types').ProductListing[]> {
+  return (await backend()).listProductListings(shopId)
+}
+export async function loadProductListing(shopId: string, productId: string): Promise<import('./data.types').ProductListing> {
+  return (await backend()).loadProductListing(shopId, productId)
+}
+export async function saveProductListing(shopId: string, productId: string | null, patch: import('./data.types').ProductListingPatch): Promise<string> {
+  return (await backend()).saveProductListing(shopId, productId, patch)
+}
+export async function setProductMedia(shopId: string, productId: string, media: { kind: import('./data.types').ProductMediaKind; path: string }[]): Promise<void> {
+  return (await backend()).setProductMedia(shopId, productId, media)
+}
+export async function setProductEtsy(shopId: string, productId: string, patch: import('./data.types').ProductEtsyPatch): Promise<void> {
+  return (await backend()).setProductEtsy(shopId, productId, patch)
+}
+export async function approveProductForPublishing(shopId: string, productId: string, hash: string | null): Promise<void> {
+  return (await backend()).approveProductForPublishing(shopId, productId, hash)
+}
+export async function logProductEvent(shopId: string, productId: string, ev: { tool: string; listingId?: string | null; result: string; detail?: string | null }): Promise<void> {
+  return (await backend()).logProductEvent(shopId, productId, ev)
+}
+export async function listProductEvents(shopId: string, productId: string, limit?: number): Promise<import('./data.types').ProductEventRow[]> {
+  return (await backend()).listProductEvents(shopId, productId, limit)
+}
+export async function loadEtsyConnection(shopId: string): Promise<import('./data.types').EtsyConnectionRow | null> {
+  return (await backend()).loadEtsyConnection(shopId)
+}
+export async function saveEtsyConnection(shopId: string, patch: Partial<import('./data.types').EtsyConnectionRow>): Promise<void> {
+  return (await backend()).saveEtsyConnection(shopId, patch)
+}
+export async function clearEtsyConnection(shopId: string): Promise<void> {
+  return (await backend()).clearEtsyConnection(shopId)
+}
+export async function loadListingTexts(shopId: string): Promise<Record<string, unknown> | null> {
+  return (await backend()).loadListingTexts(shopId)
+}
+export async function saveListingTexts(shopId: string, patch: Record<string, unknown>): Promise<void> {
+  return (await backend()).saveListingTexts(shopId, patch)
+}
+export async function replaceEtsyTaxonomy(shopId: string, rows: import('./data.types').EtsyTaxonomyRow[]): Promise<void> {
+  return (await backend()).replaceEtsyTaxonomy(shopId, rows)
+}
+export async function searchEtsyTaxonomy(shopId: string, query: string, limit?: number): Promise<{ rows: import('./data.types').EtsyTaxonomyRow[]; cached: number; fetched_at: string | null }> {
+  return (await backend()).searchEtsyTaxonomy(shopId, query, limit)
+}

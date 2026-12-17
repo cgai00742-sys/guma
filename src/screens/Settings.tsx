@@ -11,6 +11,7 @@
  */
 import BulkQty, { bulkUnit, toBase } from '../components/BulkQty'
 import { EquipmentPane, HardwarePane } from './EquipmentHardware'
+import EtsySettings from './EtsySettings'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { isDemo, switchWorkspace } from '../lib/workspace'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -120,7 +121,7 @@ const DEPOSIT_HINTS: Record<Draft['deposit_when'], string> = {
   none: "Only if every client is someone you'd lend a truck to.",
 }
 
-const TABS = ['rates', 'costs', 'identity', 'terms', 'machines', 'materials', 'workspace'] as const
+const TABS = ['rates', 'costs', 'identity', 'terms', 'machines', 'materials', 'etsy', 'workspace'] as const
 type Tab = (typeof TABS)[number]
 
 export default function Settings({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void }) {
@@ -305,6 +306,9 @@ export default function Settings({ ctx, onSaved }: { ctx: ShopContext; onSaved: 
         <button type="button" className="tab" aria-selected={tab === 'identity'} onClick={() => setTab('identity')}>
           Identity
         </button>
+        <button type="button" className="tab" aria-selected={tab === 'etsy'} onClick={() => setTab('etsy')}>
+          Etsy
+        </button>
         <button
           type="button"
           className="tab"
@@ -330,6 +334,7 @@ export default function Settings({ ctx, onSaved }: { ctx: ShopContext; onSaved: 
           <HardwarePane ctx={ctx} />
         </>
       )}
+      {tab === 'etsy' && <EtsySettings ctx={ctx} />}
       {tab === 'workspace' && <WorkspacePane ctx={ctx} />}
 
       {tab === 'rates' && error && (

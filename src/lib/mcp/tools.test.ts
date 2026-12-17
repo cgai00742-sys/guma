@@ -149,6 +149,8 @@ describe('the boundary', () => {
       'take_in',
       'delete',
       'remove',
+      'publish',
+      'activate',
     ]) {
       expect(names, `a tool named for "${forbidden}" appeared`).not.toContain(forbidden)
     }
@@ -159,7 +161,7 @@ describe('the boundary', () => {
     expect(writeRefusals.length).toBeGreaterThanOrEqual(5)
     for (const r of writeRefusals) {
       expect(r.what.length).toBeGreaterThan(10)
-      expect(['money', 'agreeing to do work', 'irreversible', 'a person inspects the print']).toContain(r.why)
+      expect(['money', 'agreeing to do work', 'irreversible', 'a person inspects the print', 'a person approves the listing']).toContain(r.why)
     }
   })
 
@@ -778,5 +780,176 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     expect(await k.call('guma_list_series')).toEqual([{ id: sid, name: 'BathyTopo', parent_id: null }])
     await k.call('guma_set_series', { job_id: jobId, series_id: sid })
     expect((await k.local.loadProjectDetail(k.ctx.shop.id, jobId)).facts.seriesId).toBe(sid)
+  })
+})
+
+describe('the catalog and Etsy drafts (CG, 17 Dec 2026)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guma-etsy-'))
+  const png = (name: string, w: number, h: number) => {
+    const b = Buffer.alloc(33)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).copy(b)
+    b.writeUInt32BE(w, 16)
+    b.writeUInt32BE(h, 20)
+    const p = join(dir, name)
+    writeFileSync(p, b)
+    return p
+  }
+  const HERO = png('hero.png', 3000, 2000)
+  const SECOND = png('second.png', 2400, 2400)
+  const SMALL = png('small.png', 800, 600)
+
+  /** A fake Etsy: records every call, answers what a draft flow asks. */
+  async function etsyKit() {
+    const k = await setup()
+    const { setEtsyDepsForTests } = await import('./tools')
+    const calls: { method: string; url: string; body: unknown }[] = []
+    const secrets = new Map<string, string>([
+      ['api_key', JSON.stringify({ keystring: 'ks1234567890', shared_secret: 'ss0987654321' })],
+      ['tokens', JSON.stringify({ access_token: '9.accessAAAAAAAA', refresh_token: '9.refreshBBBBBBB', expires_at: Date.now() + 3_600_000, refresh_expires_at: Date.now() + 80 * 86_400_000 })],
+    ])
+    let nextImage = 500
+    setEtsyDepsForTests({
+      secrets: { get: async (n) => secrets.get(n) ?? null, set: async (n, v) => void secrets.set(n, v), remove: async (n) => void secrets.delete(n) },
+      fetch: (async (url: string, init: RequestInit) => {
+        const u = new URL(url)
+        calls.push({ method: init.method ?? 'GET', url: u.pathname, body: init.body })
+        const ok = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status })
+        if (init.method === 'POST' && u.pathname === '/v3/application/shops/42/listings') return ok({ listing_id: 1700000001, state: 'draft' }, 201)
+        if (u.pathname.endsWith('/images')) return ok({ listing_image_id: nextImage++ }, 201)
+        if (u.pathname === '/v3/application/listings/1700000001')
+          return ok({ listing_id: 1700000001, state: 'draft', title: 'Old title', description: 'old', tags: ['maui'], price: { amount: 700, divisor: 100 }, quantity: 3, taxonomy_id: 1234, shipping_profile_id: 11, return_policy_id: 33, readiness_state_id: 22, who_made: 'i_did', when_made: '2020_2026', is_supply: false, url: 'https://www.etsy.com/listing/1700000001', images: [{ listing_image_id: 500, rank: 1 }] })
+        if (u.pathname === '/v3/application/listings/1700000001/inventory' && (init.method ?? 'GET') === 'GET')
+          return ok({ products: [{ sku: '', property_values: [], offerings: [{ price: { amount: 700, divisor: 100 }, quantity: 3, is_enabled: true }] }], price_on_property: [], quantity_on_property: [], sku_on_property: [] })
+        if (init.method === 'PUT' || init.method === 'PATCH') return ok({ listing_id: 1700000001, state: 'draft' })
+        return ok({ error: `fake Etsy has no ${init.method} ${u.pathname}` }, 404)
+      }) as unknown as typeof fetch,
+    })
+    await k.local.saveEtsyConnection(k.ctx.shop.id, { etsy_shop_id: '42', etsy_shop_name: 'OceaniaArtCreations', etsy_user_id: '9' })
+    await k.local.saveListingTexts(k.ctx.shop.id, { pacioos_ack: 'PacIOOS acknowledgement for this test.' })
+    const { mergeTexts, requiredBlocks, withBlocks } = await import('../listing')
+    const texts = mergeTexts((await k.local.loadListingTexts(k.ctx.shop.id)) as never)
+    const made = await k.call('guma_product_upsert', {
+      name: 'Maui hang magnet',
+      listing_title: 'Maui – hang + magnet, 1:465k',
+      tags: ['maui', 'bathymetry', 'fridge magnet'],
+      has_magnets: true,
+      etsy_taxonomy_id: '1234',
+      etsy_shipping_profile_id: '11',
+      etsy_readiness_state_id: '22',
+      etsy_return_policy_id: '33',
+      photos: [HERO, SECOND],
+    })
+    const id = made.id as string
+    await k.call('guma_product_upsert', { product_id: id, description_md: withBlocks('A map of Maui you can hang.', requiredBlocks({ has_magnets: true, uses_copernicus: false }, texts)) })
+    await k.local.saveBatch(k.ctx.shop.id, { productId: id, unitsMade: 3, unitCost: 2.07, madeOn: '2026-12-01' })
+    await k.local.setProductEtsy(k.ctx.shop.id, id, { price: 7 })
+    return { k, id, calls, done: () => setEtsyDepsForTests(null) }
+  }
+
+  it('refuses tags and titles Etsy would refuse, and files that do not exist, saving nothing', async () => {
+    const k = await setup()
+    await expect(k.call('guma_product_upsert', { name: 'X', tags: Array.from({ length: 14 }, (_, i) => `t${i}`) })).rejects.toThrow(/14 tags/)
+    await expect(k.call('guma_product_upsert', { name: 'X', tags: ['twenty-one characters'] })).rejects.toThrow(/21 characters/)
+    await expect(k.call('guma_product_upsert', { name: 'X', listing_title: 'y'.repeat(141) })).rejects.toThrow(/141 characters/)
+    await expect(k.call('guma_product_upsert', { name: 'X', photos: [join(dir, 'nope.jpg')] })).rejects.toThrow(/not found/)
+    expect(await k.call('guma_products_list')).toEqual([])
+  })
+
+  it('takes no price from a model', async () => {
+    const t = (await import('./tools')).toolsFor('write').find((x) => x.name === 'guma_product_upsert')!
+    expect(Object.keys((t.inputSchema as any).properties)).not.toContain('price')
+    expect(Object.keys((t.inputSchema as any).properties)).not.toContain('shipping_cost')
+  })
+
+  it('dry_run returns the exact draft payload and sends nothing to Etsy', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      const r = await k.call('guma_etsy_create_draft', { product_id: id, dry_run: true })
+      expect(r.dry_run).toBe(true)
+      expect(r.request.path).toBe('/v3/application/shops/42/listings')
+      expect(r.request.body).toMatchObject({ quantity: 3, price: 7, who_made: 'i_did', taxonomy_id: 1234, shipping_profile_id: 11, readiness_state_id: 22, return_policy_id: 33 })
+      expect(r.then_uploads.photos_in_order.map((p: any) => p.path)).toEqual([HERO, SECOND])
+      expect(calls).toEqual([])
+      expect((await k.local.loadProductListing(k.ctx.shop.id, id)).etsy_listing_id).toBeNull()
+    } finally {
+      done()
+    }
+  })
+
+  it('creates one draft, uploads photos hero first, logs every call, and refuses a second create', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      const r = await k.call('guma_etsy_create_draft', { product_id: id })
+      expect(r.listing_id).toBe('1700000001')
+      const create = calls.find((c) => c.url.endsWith('/shops/42/listings'))!
+      const sent = new URLSearchParams(String(create.body))
+      expect(sent.get('who_made')).toBe('i_did')
+      expect(sent.get('state')).toBeNull()
+      expect(sent.get('tags')).toBe('maui,bathymetry,fridge magnet')
+      const ranks = calls.filter((c) => c.url.endsWith('/images')).map((c) => (c.body as FormData).get('rank'))
+      expect(ranks).toEqual(['1', '2'])
+      const p = await k.local.loadProductListing(k.ctx.shop.id, id)
+      expect(p.etsy_listing_id).toBe('1700000001')
+      expect(p.etsy_state).toBe('draft')
+      const log = await k.local.listProductEvents(k.ctx.shop.id, id)
+      expect(log.filter((e) => e.result === 'ok')).toHaveLength(3)
+      expect(log.every((e) => e.tool === 'guma_etsy_create_draft')).toBe(true)
+      await expect(k.call('guma_etsy_create_draft', { product_id: id })).rejects.toThrow(/already has Etsy listing 1700000001.*guma_etsy_update_draft/)
+      expect(calls.filter((c) => c.url.endsWith('/shops/42/listings'))).toHaveLength(1)
+    } finally {
+      done()
+    }
+  })
+
+  it('refuses a draft whose description lacks a required block, and says which, before calling Etsy', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      await k.call('guma_product_upsert', { product_id: id, description_md: 'Just a magnet.' })
+      await expect(k.call('guma_etsy_create_draft', { product_id: id })).rejects.toThrow(/Magnet safety warning/)
+      await k.call('guma_product_upsert', { product_id: id, photos: [SMALL] })
+      expect(calls).toEqual([])
+      expect((await k.local.listProductEvents(k.ctx.shop.id, id))[0]!.result).toBe('refused')
+    } finally {
+      done()
+    }
+  })
+
+  it('updates a draft with a before/after diff: text by PATCH, price and quantity by the inventory call', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      await k.call('guma_etsy_create_draft', { product_id: id })
+      calls.length = 0
+      await k.call('guma_product_upsert', { product_id: id, listing_title: 'Maui hang magnet, 1:465k' })
+      const r = await k.call('guma_etsy_update_draft', { product_id: id })
+      expect(r.diff.find((c: any) => c.field === 'title')).toEqual({ field: 'title', before: 'Old title', after: 'Maui hang magnet, 1:465k' })
+      expect(calls.some((c) => c.method === 'PATCH')).toBe(true)
+      expect(calls.some((c) => c.method === 'PUT')).toBe(false) // price 7, quantity 3: unchanged
+      const patch = new URLSearchParams(String(calls.find((c) => c.method === 'PATCH')!.body))
+      expect(patch.get('state')).toBeNull()
+    } finally {
+      done()
+    }
+  })
+
+  it('reads a listing back and syncs its state', async () => {
+    const { k, id, done } = await etsyKit()
+    try {
+      await k.call('guma_etsy_create_draft', { product_id: id })
+      const r = await k.call('guma_etsy_get_listing', { product_id: id })
+      expect(r).toMatchObject({ listing_id: '1700000001', state: 'draft', price: 7, url: 'https://www.etsy.com/listing/1700000001' })
+    } finally {
+      done()
+    }
+  })
+
+  it('shows the connection without any key or token', async () => {
+    const { k, done } = await etsyKit()
+    try {
+      const s = await k.call('guma_etsy_status')
+      expect(s).toMatchObject({ connected: true, shop_name: 'OceaniaArtCreations', shop_id: '42' })
+      expect(JSON.stringify(s)).not.toMatch(/ks1234567890|ss0987654321|accessAAAAAAAA|refreshBBBBBBB/)
+    } finally {
+      done()
+    }
   })
 })
