@@ -24,7 +24,8 @@ import {
 import type { EtsyConnectionRow } from '../lib/data.types'
 import { approvalHash, draftPayload, mergeTexts, parseTags, requiredBlocks, TAGS_MAX, TITLE_MAX, withBlocks, type ListingTexts } from '../lib/listing'
 import { publishBlocker } from '../lib/etsy/listings'
-import { feeFor, netOfFees } from '../lib/selling'
+import { productMargin } from '../lib/productPrice'
+import { toRateSet } from '../lib/data.types'
 
 interface Form {
   listing_title: string
@@ -41,6 +42,11 @@ interface Form {
   etsy_readiness_state_id: string
   etsy_return_policy_id: string
   media: string
+  material_id: string
+  printer_id: string
+  grams_per_unit: string
+  print_hours_per_unit: string
+  finishing_hours_per_unit: string
 }
 
 const toForm = (p: ProductListing): Form => ({
@@ -58,6 +64,11 @@ const toForm = (p: ProductListing): Form => ({
   etsy_readiness_state_id: p.etsy_readiness_state_id ?? '',
   etsy_return_policy_id: p.etsy_return_policy_id ?? '',
   media: p.media.map((m) => `${m.kind}: ${m.path}`).join('\n'),
+  material_id: p.material_id ?? '',
+  printer_id: p.printer_id ?? '',
+  grams_per_unit: p.grams_per_unit == null ? '' : String(p.grams_per_unit),
+  print_hours_per_unit: p.print_hours_per_unit == null ? '' : String(p.print_hours_per_unit),
+  finishing_hours_per_unit: p.finishing_hours_per_unit == null ? '' : String(p.finishing_hours_per_unit),
 })
 
 /** "photo: /path", one per line; a bare path is a photo. */
@@ -125,9 +136,22 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
   const etsyChannel = channels.find((c) => c.id === texts.etsy_channel_id) ?? channels.find((c) => c.name.toLowerCase() === 'etsy' && !c.archived) ?? null
   const ch = etsyChannel ? { id: etsyChannel.id, name: etsyChannel.name, feePct: Number(etsyChannel.fee_pct), feeFlat: Number(etsyChannel.fee_flat) } : null
   const price = n(form.price)
-  const fee = price && ch ? feeFor(ch, 1, price) : null
-  const kept = price && ch ? netOfFees(ch, 1, price) : null
-  const margin = kept != null && unitCost != null ? kept - unitCost : null
+  let check: ReturnType<typeof productMargin> | null = null
+  let checkWhy: string | null = null
+  try {
+    if (price != null && price > 0)
+      check = productMargin({
+        price,
+        inputs: { grams_per_unit: n(form.grams_per_unit), print_hours_per_unit: n(form.print_hours_per_unit), finishing_hours_per_unit: n(form.finishing_hours_per_unit) },
+        rates: toRateSet(ctx.rateCard, ctx.shop),
+        material: ctx.materials.find((m) => m.id === form.material_id) ?? null,
+        printer: ctx.printers.find((x) => x.id === form.printer_id) ?? null,
+        channel: ch,
+        shelfUnitCost: unitCost,
+      })
+  } catch (e) {
+    checkWhy = e instanceof Error ? e.message : String(e)
+  }
 
   const act = async (label: string, fn: () => Promise<unknown>, done: string) => {
     setBusy(label)
@@ -161,9 +185,14 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
         etsy_shipping_profile_id: form.etsy_shipping_profile_id || null,
         etsy_readiness_state_id: form.etsy_readiness_state_id || null,
         etsy_return_policy_id: form.etsy_return_policy_id || null,
+        material_id: form.material_id || null,
+        printer_id: form.printer_id || null,
+        grams_per_unit: n(form.grams_per_unit),
+        print_hours_per_unit: n(form.print_hours_per_unit),
+        finishing_hours_per_unit: n(form.finishing_hours_per_unit),
       })
       // The price is the person's, typed here. No tool can set it.
-      if (n(form.price) !== p.price) await setProductEtsy(shopId, productId, { price: n(form.price) })
+      if (n(form.price) !== p.price || check) await setProductEtsy(shopId, productId, { price: n(form.price), price_basis: check })
       await setProductMedia(shopId, productId, parseMedia(form.media))
       const fresh = await loadProductListing(shopId, productId)
       if (fresh.publish_approved_hash && fresh.publish_approved_hash !== approvalHash(fresh)) await approveProductForPublishing(shopId, productId, null)
@@ -214,11 +243,48 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
           <label className="lbl" htmlFor={`el-price-${p.id}`}>Price ({ctx.shop.currency})</label>
           <input id={`el-price-${p.id}`} type="number" min="0" step="0.01" value={form.price} onChange={(e) => set('price', e.target.value)} />
           {price != null && price > 0 && (
-            <div className="hint" style={{ color: margin != null && margin < 0 ? 'var(--neg)' : undefined }}>
-              {ch ? <>Etsy takes {money.format(fee!)} ({ch.feePct}% + {money.format(ch.feeFlat)}, from your {ch.name} channel) · you keep {money.format(kept!)}</> : 'No Etsy channel on the Shelf, so fees are not counted.'}
-              {margin != null && <> · after its {money.format(unitCost!)} cost: <b>{money.format(margin)}</b>{margin < 0 ? ' — below cost' : ''}</>}
+            <div className="hint" style={{ color: check?.below_cost ? 'var(--neg)' : undefined }}>
+              {check ? (
+                <>
+                  One piece costs {money.format(check.cost_per_piece)} · Etsy takes {money.format(check.fee)}
+                  {ch ? ` (${ch.feePct}% + ${money.format(ch.feeFlat)}, ${ch.name} channel)` : ' (no Etsy channel on the Shelf)'} · you keep {money.format(check.kept)} ·{' '}
+                  <b>{check.below_cost ? `${money.format(check.margin)}: below cost` : `${money.format(check.margin)} margin (${check.margin_pct}%)`}</b>
+                  {check.missing_costs.length > 0 && <> · not counted yet: {check.missing_costs.join(', ')}</>}
+                  {unitCost != null && <> · last Shelf batch cost {money.format(unitCost)} a piece</>}
+                </>
+              ) : (
+                checkWhy
+              )}
             </div>
           )}
+        </div>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0,1fr))', gap: 8, marginTop: 8 }}>
+        <div className="fld">
+          <label className="lbl" htmlFor={`el-mat-${p.id}`}>Material</label>
+          <select id={`el-mat-${p.id}`} value={form.material_id} onChange={(e) => set('material_id', e.target.value)}>
+            <option value="">—</option>
+            {ctx.materials.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+        </div>
+        <div className="fld">
+          <label className="lbl" htmlFor={`el-prn-${p.id}`}>Printer</label>
+          <select id={`el-prn-${p.id}`} value={form.printer_id} onChange={(e) => set('printer_id', e.target.value)}>
+            <option value="">—</option>
+            {ctx.printers.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        </div>
+        <div className="fld">
+          <label className="lbl" htmlFor={`el-g-${p.id}`}>Grams a piece</label>
+          <input id={`el-g-${p.id}`} type="number" min="0" value={form.grams_per_unit} onChange={(e) => set('grams_per_unit', e.target.value)} />
+        </div>
+        <div className="fld">
+          <label className="lbl" htmlFor={`el-h-${p.id}`}>Print hours a piece</label>
+          <input id={`el-h-${p.id}`} type="number" min="0" step="0.05" value={form.print_hours_per_unit} onChange={(e) => set('print_hours_per_unit', e.target.value)} />
+        </div>
+        <div className="fld">
+          <label className="lbl" htmlFor={`el-f-${p.id}`}>Finishing hours a piece</label>
+          <input id={`el-f-${p.id}`} type="number" min="0" step="0.05" value={form.finishing_hours_per_unit} onChange={(e) => set('finishing_hours_per_unit', e.target.value)} />
         </div>
       </div>
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 8, fontSize: 13 }}>

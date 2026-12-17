@@ -24,6 +24,9 @@ log = "0.4"
 tauri = { version = "2.11.3", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
+# Etsy calls from the app (Connect, Publish). The webview's own fetch is
+# blocked by CORS on api.etsy.com; capabilities scope this to Etsy's hosts.
+tauri-plugin-http = "2"
 
 # Save as PDF without the print dialog (src/save_pdf.rs). The same versions
 # wry already builds, so nothing new is compiled for them.

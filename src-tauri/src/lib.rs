@@ -1,3 +1,4 @@
+mod etsy;
 mod save_pdf;
 
 /// Every migration, in order. A function rather than a value because the
@@ -322,6 +323,12 @@ fn migrations() -> Vec<tauri_plugin_sql::Migration> {
       sql: include_str!("../migrations/0052_spools.sql"),
       kind: tauri_plugin_sql::MigrationKind::Up,
     },
+    tauri_plugin_sql::Migration {
+      version: 53,
+      description: "shelf products become etsy listings",
+      sql: include_str!("../migrations/0053_etsy_listings.sql"),
+      kind: tauri_plugin_sql::MigrationKind::Up,
+    },
   ]
 }
 
@@ -344,7 +351,15 @@ pub fn run() {
         .add_migrations("sqlite:guma-demo.db", migrations())
         .build(),
     )
-    .invoke_handler(tauri::generate_handler![save_pdf::save_pdf])
+    .plugin(tauri_plugin_http::init())
+    .invoke_handler(tauri::generate_handler![
+      save_pdf::save_pdf,
+      etsy::etsy_secret_get,
+      etsy::etsy_secret_set,
+      etsy::etsy_secret_delete,
+      etsy::etsy_open_authorize,
+      etsy::etsy_wait_callback
+    ])
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(

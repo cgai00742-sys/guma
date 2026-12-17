@@ -942,6 +942,49 @@ describe('the catalog and Etsy drafts (CG, 17 Dec 2026)', () => {
     }
   })
 
+  it('checks a typed price against the engine\'s cost of one piece and Etsy\'s cut, and stores the working as price_basis', async () => {
+    const { k, id, done } = await etsyKit()
+    try {
+      await k.local.saveChannel(k.ctx.shop.id, { name: 'Etsy', feePct: 9.5, feeFlat: 0.45 })
+      await k.call('guma_product_upsert', { product_id: id, material_id: k.materialId, printer_id: k.printerId, grams_per_unit: 15, print_hours_per_unit: 1.5, finishing_hours_per_unit: 0.25 })
+      const r = await k.call('guma_product_price', { product_id: id })
+      const { productMargin } = await import('../productPrice')
+      const { toRateSet } = await import('../data.types')
+      const same = productMargin({
+        price: 7,
+        inputs: { grams_per_unit: 15, print_hours_per_unit: 1.5, finishing_hours_per_unit: 0.25 },
+        rates: toRateSet(k.ctx.rateCard, k.ctx.shop),
+        material: k.ctx.materials[0]!,
+        printer: k.ctx.printers[0]!,
+        channel: { id: 'x', name: 'Etsy', feePct: 9.5, feeFlat: 0.45 },
+      })
+      expect(r.cost_per_piece).toBe(same.cost_per_piece)
+      expect(r.fee).toBe(1.12) // 9.5% of 7 = 0.665, + 0.45
+      expect(r.kept).toBe(5.88)
+      expect(r.margin).toBe(Math.round((5.88 - r.cost_per_piece) * 100) / 100)
+      expect(r.cost_lines.map((l: any) => l.label)).toContain('Your hands-on time')
+      const p = await k.local.loadProductListing(k.ctx.shop.id, id)
+      expect(p.price).toBe(7) // the person's price, untouched
+      expect((p.price_basis as any).kept).toBe(5.88)
+      expect((await k.local.listProductEvents(k.ctx.shop.id, id))[0]!.tool).toBe('guma_product_price')
+    } finally {
+      done()
+    }
+  })
+
+  it('flags a price below cost rather than changing it', async () => {
+    const { k, id, done } = await etsyKit()
+    try {
+      await k.call('guma_product_upsert', { product_id: id, material_id: k.materialId, printer_id: k.printerId, grams_per_unit: 200, print_hours_per_unit: 10, finishing_hours_per_unit: 1 })
+      const r = await k.call('guma_product_price', { product_id: id })
+      expect(r.below_cost).toBe(true)
+      expect(r.note).toMatch(/below what one piece costs/)
+      expect((await k.local.loadProductListing(k.ctx.shop.id, id)).price).toBe(7)
+    } finally {
+      done()
+    }
+  })
+
   it('shows the connection without any key or token', async () => {
     const { k, done } = await etsyKit()
     try {

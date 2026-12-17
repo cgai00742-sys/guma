@@ -343,7 +343,7 @@ export function draftPayload(
   problems.push(...tagProblems(p.tags))
   if (!(p.description_md ?? '').trim()) problems.push('The listing needs a description.')
   problems.push(...blockProblems(p.description_md, requiredBlocks(p, t)))
-  if (!(p.price != null && p.price > 0)) problems.push('No price yet: run guma_product_price, which stores the price and its working.')
+  if (!(p.price != null && p.price > 0)) problems.push('No price yet: the person sets it on the product page in Guma (Shelf → product → Etsy listing).')
   const quantity = listingQuantity(p)
   if (quantity == null)
     problems.push(

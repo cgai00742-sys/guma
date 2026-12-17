@@ -55,6 +55,7 @@ import { createEtsyClient, type ClientDeps, type EtsyClient } from '../etsy/clie
 import { keychainStore } from '../etsy/keychain.node'
 import { imageSize, videoSeconds } from '../etsy/media'
 import * as etsy from '../etsy/listings'
+import { productMargin } from '../productPrice'
 import {
   DEFAULT_TEXTS,
   approvalHash,
@@ -895,6 +896,40 @@ export function catalogTools(): ToolDef[] {
         const p = await local.loadProductListing(ctx.shop.id, id)
         if (p.publish_approved_hash && p.publish_approved_hash !== approvalHash(p)) await local.approveProductForPublishing(ctx.shop.id, id, null)
         return productView(ctx, await local.loadProductListing(ctx.shop.id, id))
+      },
+    },
+    {
+      name: 'guma_product_price',
+      description:
+        'The margin check for a product\'s price. The person sets the price in the Guma app; this runs Guma\'s engine on the product\'s grams, print hours and finishing hours to cost ONE piece (material at cost, power, wear, overhead, failed-plate allowance, hands-on time), takes Etsy\'s cut from the shop\'s Etsy sales channel, and returns every line with its basis, what the shop keeps, and the margin, flagging a price below cost. Stores the result on the product as price_basis. Shipping is not in it: the buyer pays that through Etsy\'s shipping profile. Report the figures as returned; never compute or suggest a different price yourself.',
+      inputSchema: obj({ product_id: str('From guma_products_list.') }, ['product_id']),
+      writes: true,
+      handler: async (a, ctx) => {
+        const p = await local.loadProductListing(ctx.shop.id, String(a.product_id))
+        if (p.price == null) throw new Error('No price on this product yet. The person sets it on the product page in Guma (Shelf → the product → Etsy listing → Price).')
+        const texts = (await local.loadListingTexts(ctx.shop.id)) as Record<string, unknown> | null
+        const channels = (await local.listChannels(ctx.shop.id)).filter((c) => !c.archived)
+        const row = channels.find((c) => c.id === texts?.etsy_channel_id) ?? channels.find((c) => c.name.toLowerCase() === 'etsy') ?? null
+        const shelf = (await local.listShelf(ctx.shop.id)).find((x) => x.id === p.id)
+        const m = productMargin({
+          price: p.price,
+          inputs: p,
+          rates: toRateSet(ctx.rateCard, ctx.shop),
+          material: ctx.materials.find((x) => x.id === p.material_id) ?? null,
+          printer: ctx.printers.find((x) => x.id === p.printer_id) ?? null,
+          channel: row ? { id: row.id, name: row.name, feePct: Number(row.fee_pct), feeFlat: Number(row.fee_flat) } : null,
+          shelfUnitCost: shelf?.batches[0]?.unit_cost ?? null,
+        })
+        await local.setProductEtsy(ctx.shop.id, p.id, { price_basis: m })
+        await local.logProductEvent(ctx.shop.id, p.id, { tool: 'guma_product_price', result: m.below_cost ? 'below cost' : 'ok', detail: `price ${m.price}, cost ${m.cost_per_piece}, Etsy ${m.fee}, keeps ${m.kept}, margin ${m.margin}` })
+        return {
+          ...m,
+          note: m.below_cost
+            ? 'This price is below what one piece costs. The person may keep it on purpose; say so plainly rather than changing it.'
+            : m.missing_costs.length
+              ? `Some costs are not on file (${m.missing_costs.join(', ')}), so the cost is understated and the margin overstated.`
+              : null,
+        }
       },
     },
     {

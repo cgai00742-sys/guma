@@ -129,7 +129,7 @@ app itself still needs nothing.
 Now you can hand an assistant a rambling customer email and get back a
 correctly priced draft sitting in Guma, waiting for you to decide on it.
 
-**Eleven tools.** Read the shop, its rates and its materials; price a job
+**The project tools.** Read the shop, its rates and its materials; price a job
 with Guma's own engine; list and read projects with their gates and flags;
 list clients; create a **draft**; add notes; tick manual gate items; advance
 a stage when its gate is genuinely clear; log build runs and hours.
@@ -145,6 +145,69 @@ a stage when its gate is genuinely clear; log build runs and hours.
 The first three are money. The fourth is the moment a shop agrees to do work.
 The fifth cannot be undone. A person does those in the app, having looked at
 them. `src/lib/mcp/tools.test.ts` fails if that list ever shrinks.
+
+## Selling on Etsy
+
+Shelf products can become Etsy listings. Claude fills in a listing and makes
+the Etsy **draft**; you approve and publish it yourself, in the app. No tool
+can publish a listing or delete anything on Etsy, and
+`src/lib/mcp/tools.test.ts` fails if one ever appears.
+
+**Connect Etsy, once.**
+
+1. At [etsy.com/developers/your-apps](https://www.etsy.com/developers/your-apps)
+   create an app for your own shop. Register this redirect URI exactly:
+   `http://localhost:47615/etsy/callback`
+2. In Guma, Settings → Etsy: paste the app's keystring and shared secret and
+   press **Save key**. Type them there only, never into a chat.
+3. Press **Connect Etsy**. Your browser opens Etsy's sign-in; approve it. Guma
+   listens on `localhost:47615` only while it waits (five minutes at most),
+   then reads your shop, shipping profiles, processing profiles and return
+   policies.
+
+The status line shows the shop, when the access token expires (it renews
+itself every hour) and how long the sign-in lasts (about 90 days). When it
+runs out, Guma and every tool say "Etsy sign-in needed": press Connect Etsy
+again.
+
+**Where the secrets live.** The keystring, shared secret and tokens are in
+the macOS Keychain, under the service `house.guma.app.etsy` (open Keychain
+Access and search for it). They are never in Guma's database, a config file
+or a log, and every error message has them redacted. The database keeps only
+which shop is connected and when the token expires. Guma asks Etsy for
+`listings_r listings_w shops_r shops_w` and never for `listings_d`.
+
+**Revoking access.** Settings → Etsy → **Disconnect** removes the tokens from
+this Mac. To cut Guma off on Etsy's side as well, remove its access in your
+Etsy account settings (Privacy / apps you've granted access) or delete the app
+at etsy.com/developers/your-apps. To remove the keystring too, delete the
+`house.guma.app.etsy` items in Keychain Access.
+
+**The tools.**
+
+| Tool | What it does |
+|---|---|
+| `guma_products_list`, `guma_product_get` | Read the catalog: listing fields, stock, price, media, required texts, what still blocks a draft, activity log |
+| `guma_product_upsert` | Create or edit a product (text, tags, sizes, media paths). Refuses over 13 tags, a tag over 20 characters, a title over 140, characters Etsy rejects, missing files. Takes no price |
+| `guma_product_price` | Margin check: the engine's cost of one piece, Etsy's cut from your Etsy sales channel, what you keep. Stored as `price_basis` |
+| `guma_etsy_status` | Connected or not, shop, token expiry, profile and policy ids |
+| `guma_etsy_taxonomy_search` | Find an Etsy category id by keyword (cached) |
+| `guma_etsy_create_draft` | Make the listing as a draft, upload photos in order and up to 2 videos. Refuses a second listing for the same product. `dry_run` shows the exact request |
+| `guma_etsy_update_draft` | Push changes, with a before/after diff. `dry_run` sends nothing |
+| `guma_etsy_get_listing` | Read the listing back and sync its state |
+
+**Every listing must carry** the data credits, the PacIOOS acknowledgement,
+the AI disclosure and "not for navigation", plus the Copernicus notice and the
+magnet warning where they apply. The wording is editable in Settings → Etsy.
+Photos are JPG/PNG of at least 2000 px on the long side, up to 20; videos are
+MP4/MOV of 5 to 15 seconds and at most 100 MB, up to 2. Guma checks files and
+never changes them: trim video with ffmpeg first.
+
+**Prices** are yours: type them on the product page. Shipping is paid by the
+buyer through your Etsy shipping profile, not built into the price.
+
+Every Etsy call is written to the product's activity log (Shelf → the
+product → Etsy listing → Activity).
 
 ## The one rule
 
