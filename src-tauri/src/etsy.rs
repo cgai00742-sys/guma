@@ -143,7 +143,7 @@ pub fn etsy_open_authorize(url: String) -> Result<(), String> {
 
 fn answer(mut s: &TcpStream, ok: bool) {
   let body = if ok {
-    "<!doctype html><meta charset=utf-8><title>Guma</title><body style=\"font:16px -apple-system;padding:3em\"><h2>Etsy is connected.</h2><p>You can close this tab and go back to Guma.</p>"
+    "<!doctype html><meta charset=utf-8><title>Guma</title><body style=\"font:16px -apple-system;padding:3em\"><h2>Etsy answered.</h2><p>Go back to Guma: it finishes the sign-in and says there whether Etsy is connected.</p>"
   } else {
     "<!doctype html><meta charset=utf-8><title>Guma</title><body style=\"font:16px -apple-system;padding:3em\"><h2>Not connected.</h2><p>Go back to Guma and try Connect Etsy again.</p>"
   };
