@@ -10,6 +10,7 @@
  * carrying Supabase secrets.
  */
 import { lessonFrom } from './loop'
+import { cleanLabel } from './selling'
 import type { ClientShelfRow, SettleInput } from './data.types'
 import { checkInDue, cleanPerson, findPerson, type PersonInput } from './people'
 import type { FrozenPrice } from './draftQuote'
@@ -3193,7 +3194,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       .order('name'),
     supabase
       .from('batch_stock')
-      .select('*, batches!inner ( job_id, note, created_at )')
+      .select('*, batches!inner ( job_id, note, label, created_at )')
       .eq('shop_id', shopId)
       .order('made_on', { ascending: false }),
   ])
@@ -3214,7 +3215,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       .map((x) => ({ id: String(x.id), image: String(x.image), import_id: x.import_id ? String(x.import_id) : null }))
 
   const batches = (stock.data ?? []).map((b) => {
-    const parent = (b as { batches: { job_id: string | null; note: string | null } }).batches
+    const parent = (b as { batches: { job_id: string | null; note: string | null; label?: string | null } }).batches
     return {
       id: String(b.batch_id),
       product_id: String(b.product_id),
@@ -3223,6 +3224,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       unit_cost: Number(b.unit_cost),
       made_on: String(b.made_on),
       note: parent?.note ?? null,
+      label: parent?.label ?? null,
       units_sold: Number(b.units_sold),
       units_left: Number(b.units_left),
       revenue: Number(b.revenue),
@@ -3291,11 +3293,9 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
     if (next.unitsMade < out) {
       throw new Error(`${out} of these have already sold, so the batch cannot be fewer than that.`)
     }
-    const { error } = await supabase
-      .from('batches')
-      .update({ units_made: next.unitsMade, note: next.note ?? null })
-      .eq('id', next.id)
-      .eq('shop_id', shopId)
+    const patch: Record<string, unknown> = { units_made: next.unitsMade, note: next.note ?? null }
+    if (next.label !== undefined) patch.label = cleanLabel(next.label)
+    const { error } = await supabase.from('batches').update(patch).eq('id', next.id).eq('shop_id', shopId)
     if (error) throw error
     return next.id
   }
@@ -3310,11 +3310,81 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
       unit_cost: next.unitCost,
       made_on: next.madeOn,
       note: next.note ?? null,
+      label: cleanLabel(next.label),
     })
     .select('id')
     .single()
   if (error) throw error
   return String(data.id)
+}
+
+/** Name a batch's colour or version, or clear it. As in data.local.ts. */
+export async function setBatchLabel(shopId: string, batchId: string, label: string | null): Promise<void> {
+  const { error } = await supabase.from('batches').update({ label: cleanLabel(label) }).eq('id', batchId).eq('shop_id', shopId)
+  if (error) throw error
+}
+
+/** Split pieces still on the shelf into a batch of their own colour or
+ *  version. Same rules as data.local.ts. */
+export async function splitBatch(
+  shopId: string,
+  batchId: string,
+  units: number,
+  label: string,
+  restLabel?: string | null,
+): Promise<string> {
+  if (!cleanLabel(label)) throw new Error('Say the colour or version of the pieces being split off.')
+  if (!Number.isInteger(units) || units < 1) throw new Error('Split off at least one piece.')
+  const { data: b, error: bErr } = await supabase
+    .from('batches')
+    .select('product_id, job_id, units_made, unit_cost, made_on, note')
+    .eq('id', batchId)
+    .eq('shop_id', shopId)
+    .maybeSingle()
+  if (bErr) throw bErr
+  if (!b) throw new Error('That batch is not on the shelf any more.')
+  const { data: st, error: sErr } = await supabase.from('batch_stock').select('units_left').eq('batch_id', batchId).single()
+  if (sErr) throw sErr
+  const left = Number(st.units_left)
+  if (units > left) throw new Error(`Only ${left} of these are still on the shelf, so only ${left} can be split off.`)
+  if (units >= Number(b.units_made)) throw new Error('That is the whole batch. Name its colour instead of splitting it.')
+  const { data: nb, error: iErr } = await supabase
+    .from('batches')
+    .insert({
+      shop_id: shopId,
+      product_id: b.product_id,
+      job_id: b.job_id,
+      units_made: units,
+      unit_cost: b.unit_cost,
+      made_on: b.made_on,
+      note: b.note,
+      label: cleanLabel(label),
+    })
+    .select('id')
+    .single()
+  if (iErr) throw iErr
+  const id = String(nb.id)
+  const { error: uErr } = await supabase
+    .from('batches')
+    .update({ units_made: Number(b.units_made) - units })
+    .eq('id', batchId)
+    .eq('shop_id', shopId)
+  if (uErr) throw uErr
+  const { data: items } = await supabase
+    .from('made_items')
+    .select('id')
+    .eq('batch_id', batchId)
+    .eq('shop_id', shopId)
+    .eq('status', 'shelved')
+    .order('created_at', { ascending: false })
+    .limit(units)
+  const ids = (items ?? []).map((x) => String((x as { id: string }).id))
+  if (ids.length) {
+    const { error: mErr } = await supabase.from('made_items').update({ batch_id: id }).in('id', ids)
+    if (mErr) throw mErr
+  }
+  if (restLabel !== undefined) await setBatchLabel(shopId, batchId, restLabel)
+  return id
 }
 
 export async function listSales(shopId: string, batchId?: string): Promise<SaleRow[]> {

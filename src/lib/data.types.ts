@@ -1442,6 +1442,9 @@ export interface BatchRow {
   unit_cost: number
   made_on: string
   note: string | null
+  /** Colour or version, so pieces that differ can be told apart and a sale
+   *  can pick which left (0054). Null: nothing said. */
+  label?: string | null
   units_sold: number
   units_left: number
   /** Held for someone, not free to sell (0046). Not in units_left. */
@@ -1473,6 +1476,8 @@ export interface BatchInput {
   unitCost: number
   madeOn: string
   note?: string | null
+  /** Colour or version (0054). Left out on an edit: kept as it is. */
+  label?: string | null
 }
 
 /** A thing the shop makes more than once, with every batch of it. */

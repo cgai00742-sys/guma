@@ -233,6 +233,13 @@ export const ETSY_US = {
   asOf: '2026',
 }
 
+/** A batch's colour or version as stored: trimmed, and blank means none
+ *  (0054). */
+export function cleanLabel(label: string | null | undefined): string | null {
+  const t = (label ?? '').trim()
+  return t ? t.slice(0, 60) : null
+}
+
 function sum(ns: number[]): number {
   return ns.reduce((a, b) => a + b, 0)
 }

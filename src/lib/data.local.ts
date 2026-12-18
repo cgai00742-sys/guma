@@ -23,6 +23,7 @@
  * is checked off.
  */
 import { lessonFrom } from './loop'
+import { cleanLabel } from './selling'
 import type { FrozenPrice } from './draftQuote'
 import { matchShelfPhotos as pickShelfPhotos, type PhotoProduct, type PhotoHave, type PhotoBatch, type PhotoItem, type PhotoAssembly, type PhotoImport, type PhotoSection } from './shelfPhotos'
 import { describePartEdit, describeProjectEdits, type ProjectBefore } from './edits'
@@ -3899,7 +3900,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       (Omit<BatchRow, 'estimated'> & { product_id: string })[]
     >(
       `select s.batch_id as id, s.product_id, b.job_id, s.units_made, s.unit_cost,
-              s.made_on, b.note, s.units_sold, s.units_left, s.revenue, s.fees,
+              s.made_on, b.note, b.label, s.units_sold, s.units_left, s.revenue, s.fees,
               s.cost_of_sold, s.shipping_charged, s.shipping_cost, s.units_reserved, s.units_donated
        from batch_stock s
        join batches b on b.id = s.batch_id
@@ -4005,10 +4006,11 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
       id,
       shopId,
     ])
+    if (next.label !== undefined) await setBatchLabel(shopId, id, next.label)
   } else {
     await d.execute(
-      `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note)
-       values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, label)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         shopId,
@@ -4018,9 +4020,72 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
         next.unitCost,
         next.madeOn,
         next.note ?? null,
+        cleanLabel(next.label),
       ],
     )
   }
+  return id
+}
+
+/** Name a batch's colour or version (CG, 17 Dec 2026), or clear it. */
+export async function setBatchLabel(shopId: string, batchId: string, label: string | null): Promise<void> {
+  const d = await db()
+  await d.execute('update batches set label = ? where id = ? and shop_id = ?', [cleanLabel(label), batchId, shopId])
+}
+
+/**
+ * Move some pieces still on the shelf into a batch of their own, under their
+ * own colour or version (CG, 17 Dec 2026: Maui's 3 are 2 blue and 1 green).
+ *
+ * The new batch is the same pieces, so it keeps the frozen cost, the job and
+ * the day: profit and stock at cost read the same before and after. Only
+ * pieces still free can move -- a sold, given or held piece already has a
+ * sale pointing at this batch, and moving it would rewrite that sale.
+ * `restLabel`, when given, names what stays behind.
+ */
+export async function splitBatch(
+  shopId: string,
+  batchId: string,
+  units: number,
+  label: string,
+  restLabel?: string | null,
+): Promise<string> {
+  if (!cleanLabel(label)) throw new Error('Say the colour or version of the pieces being split off.')
+  if (!Number.isInteger(units) || units < 1) throw new Error('Split off at least one piece.')
+  const d = await db()
+  const [b] = await d.select<
+    { product_id: string; job_id: string | null; units_made: number; unit_cost: number; made_on: string; note: string | null; units_left: number }[]
+  >(
+    `select b.product_id, b.job_id, b.units_made, b.unit_cost, b.made_on, b.note, s.units_left
+       from batches b join batch_stock s on s.batch_id = b.id
+      where b.id = ? and b.shop_id = ?`,
+    [batchId, shopId],
+  )
+  if (!b) throw new Error('That batch is not on the shelf any more.')
+  const left = Number(b.units_left)
+  if (units > left) {
+    throw new Error(`Only ${left} of these are still on the shelf, so only ${left} can be split off.`)
+  }
+  if (units >= Number(b.units_made)) {
+    throw new Error('That is the whole batch. Name its colour instead of splitting it.')
+  }
+  const id = uuid()
+  await d.execute(
+    `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, label)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, shopId, b.product_id, b.job_id, units, b.unit_cost, b.made_on, b.note, cleanLabel(label)],
+  )
+  await d.execute('update batches set units_made = units_made - ? where id = ? and shop_id = ?', [units, batchId, shopId])
+  // The project's pieces follow, so taking a print back off the shelf later
+  // still finds the batch each one is in. Which physical piece is which is
+  // not recorded, so the newest go.
+  await d.execute(
+    `update made_items set batch_id = ? where id in (
+       select id from made_items where batch_id = ? and shop_id = ? and status = 'shelved'
+        order by created_at desc limit ?)`,
+    [id, batchId, shopId, units],
+  )
+  if (restLabel !== undefined) await setBatchLabel(shopId, batchId, restLabel)
   return id
 }
 

@@ -55,6 +55,8 @@ import {
   listClients,
   settleReservation,
   setSalePerson,
+  setBatchLabel,
+  splitBatch,
 } from '../lib/data'
 import { makeMoney } from '../lib/pricing'
 import { productResult, summarize, type BatchStock, type ProductResult } from '../lib/selling'
@@ -68,6 +70,8 @@ import { SALE_KINDS, SALE_KIND_LABEL, type PersonInput, type SaleKind } from '..
 
 /** What the sell dialog hands back. */
 interface SellOut {
+  /** Which pieces left: the batch picked, by colour or version. */
+  batchId: string
   kind: SaleKind
   channelId: string | null
   units: number
@@ -75,6 +79,21 @@ interface SellOut {
   shippingCharged: number
   shippingCost: number
   person: PersonInput | null
+}
+
+/** One choice in the sell dialog: a batch with pieces free, by colour. */
+interface PieceOption {
+  batchId: string
+  label: string | null
+  madeOn: string
+  left: number
+}
+
+/** The pieces of a product that can still leave, one choice per batch. */
+function pieceOptions(product: ProductRow): PieceOption[] {
+  return product.batches
+    .filter((b) => Number(b.units_left) > 0)
+    .map((b) => ({ batchId: b.id, label: b.label ?? null, madeOn: b.made_on, left: Number(b.units_left) }))
 }
 
 /** The rows the pure module wants, out of the rows the database gives. */
@@ -109,7 +128,7 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
   const [busy, setBusy] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const [selling, setSelling] = useState<{ batchId: string; left: number; name: string } | null>(null)
+  const [selling, setSelling] = useState<{ batchId: string; productId: string } | null>(null)
   const [flash, setFlash] = useFlash()
   /** Project titles, so each batch can say which project made it. */
   const [jobTitles, setJobTitles] = useState<Record<string, string>>({})
@@ -239,12 +258,12 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
     }
   }
 
-  async function sell(batchId: string, out: SellOut) {
+  async function sell(out: SellOut) {
     setBusy(true)
     setError(null)
     try {
       await recordSale(ctx.shop.id, {
-        batchId,
+        batchId: out.batchId,
         channelId: out.channelId,
         units: out.units,
         unitPrice: out.unitPrice,
@@ -287,6 +306,8 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
       setBusy(false)
     }
   }
+
+  const sellingProduct = selling ? products?.find((p) => p.id === selling.productId) : undefined
 
   async function editChannel(next: ChannelInput) {
     setBusy(true)
@@ -509,8 +530,18 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
                             sales={sales}
                             money={money}
                             busy={busy}
-                            onSell={(batchId, left) =>
-                              setSelling({ batchId, left, name: product.name })
+                            onSell={(batchId) => setSelling({ batchId, productId: product.id })}
+                            onLabel={(batchId, label) =>
+                              void editProduct(
+                                () => setBatchLabel(ctx.shop.id, batchId, label),
+                                label?.trim() ? `Marked ${label.trim()}.` : 'Colour taken off.',
+                              )
+                            }
+                            onSplit={(batchId, units, label, rest) =>
+                              void editProduct(
+                                () => splitBatch(ctx.shop.id, batchId, units, label, rest).then(() => undefined),
+                                `${units} split off as ${label.trim()}.`,
+                              )
                             }
                             onUndo={undoSale}
                             people={people}
@@ -553,16 +584,18 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
         />
       )}
 
-      {selling && (
+      {selling && sellingProduct && (
         <SellDialog
-          name={selling.name}
-          left={selling.left}
+          key={selling.productId}
+          name={sellingProduct.name}
+          options={pieceOptions(sellingProduct)}
+          start={selling.batchId}
           channels={channels.filter((c) => !c.archived)}
           money={money}
           busy={busy}
           onCancel={() => setSelling(null)}
           people={people}
-          onSell={(out) => void sell(selling.batchId, out)}
+          onSell={(out) => void sell(out)}
         />
       )}
     </div>
@@ -601,6 +634,8 @@ function Batches({
   money,
   busy,
   onSell,
+  onLabel = () => undefined,
+  onSplit = () => undefined,
   onUndo,
   people = [],
   channels = [],
@@ -617,6 +652,11 @@ function Batches({
   money: (n: number) => string
   busy: boolean
   onSell: (batchId: string, left: number) => void
+  /** Name a batch's colour or version, or clear it (null). */
+  onLabel?: (batchId: string, label: string | null) => void
+  /** Move `units` free pieces into their own batch called `label`;
+   *  `rest` names what stays. */
+  onSplit?: (batchId: string, units: number, label: string, rest: string | null) => void
   onUndo: (saleId: string) => void
   people?: KnownPerson[]
   channels?: ChannelRow[]
@@ -657,9 +697,15 @@ function Batches({
     <div style={{ padding: '10px 2px' }}>
       {product.batches.map((b) => {
         const mine = sales.filter((s) => s.batch_id === b.id)
+        const canSplit = Number(b.units_left) >= 1 && Number(b.units_made) >= 2
         return (
           <div key={b.id} style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+              {b.label && (
+                <span className="tag" style={{ fontSize: 11 }} title="Colour or version">
+                  {b.label}
+                </span>
+              )}
               <b style={{ fontSize: 13 }}>
                 {b.units_made} made {b.made_on}
               </b>
@@ -715,6 +761,13 @@ function Batches({
             {b.note && (
               <div style={{ fontSize: 11, color: 'var(--txt-3)', marginTop: 2 }}>{b.note}</div>
             )}
+            <PieceLabel
+              batch={b}
+              busy={busy}
+              canSplit={canSplit}
+              onLabel={(label) => onLabel(b.id, label)}
+              onSplit={(units, label, rest) => onSplit(b.id, units, label, rest)}
+            />
             {mine.length > 0 && (
               <div className="guide" style={{ marginTop: 6 }}>
                 <div className="guide-g">
@@ -1002,10 +1055,93 @@ function NewProduct({
   )
 }
 
+/**
+ * A batch's colour or version, and splitting off the pieces that differ
+ * (CG, 17 Dec 2026: Maui's 3 are 2 blue and 1 green). Two small links under
+ * the batch rather than a page: most batches never need either.
+ */
+function PieceLabel({
+  batch,
+  busy,
+  canSplit,
+  onLabel,
+  onSplit,
+}: {
+  batch: ProductRow['batches'][number]
+  busy: boolean
+  canSplit: boolean
+  onLabel: (label: string | null) => void
+  onSplit: (units: number, label: string, rest: string | null) => void
+}) {
+  const [mode, setMode] = useState<'label' | 'split' | null>(null)
+  const [label, setLabel] = useState(batch.label ?? '')
+  const [units, setUnits] = useState('1')
+  const [rest, setRest] = useState(batch.label ?? '')
+  const left = Number(batch.units_left)
+  const most = Math.min(left, Number(batch.units_made) - 1)
+  const n = Number(units) || 0
+
+  if (mode === null) {
+    return (
+      <div style={{ display: 'flex', gap: 12, marginTop: 2 }}>
+        <button type="button" className="linkbtn" style={{ width: 'auto', fontSize: 11 }} disabled={busy} onClick={() => setMode('label')}>
+          {batch.label ? 'change colour / version' : 'add colour / version'}
+        </button>
+        {canSplit && most >= 1 && (
+          <button type="button" className="linkbtn" style={{ width: 'auto', fontSize: 11 }} disabled={busy} onClick={() => { setLabel(''); setMode('split') }}>
+            split by colour / version
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  if (mode === 'label') {
+    return (
+      <form
+        style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4, fontSize: 12 }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          onLabel(label.trim() || null)
+          setMode(null)
+        }}
+      >
+        <label htmlFor={`pl-${batch.id}`}>Colour / version</label>
+        <input id={`pl-${batch.id}`} value={label} placeholder="Blue" maxLength={60} style={{ width: 140 }} onChange={(e) => setLabel(e.target.value)} />
+        <button type="submit" className="btn sm" disabled={busy}>Save</button>
+        <button type="button" className="btn sm" onClick={() => setMode(null)}>Cancel</button>
+      </form>
+    )
+  }
+
+  const ok = n >= 1 && n <= most && label.trim() !== ''
+  return (
+    <form
+      style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 4, fontSize: 12 }}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!ok) return
+        onSplit(n, label, rest.trim() || null)
+        setMode(null)
+      }}
+    >
+      <label htmlFor={`sn-${batch.id}`}>Split off</label>
+      <input id={`sn-${batch.id}`} type="number" min="1" max={most} step="1" value={units} style={{ width: 56 }} onChange={(e) => setUnits(e.target.value)} />
+      <label htmlFor={`sl-${batch.id}`}>as</label>
+      <input id={`sl-${batch.id}`} value={label} placeholder="Green" maxLength={60} style={{ width: 120 }} onChange={(e) => setLabel(e.target.value)} />
+      <label htmlFor={`sr-${batch.id}`}>· the rest are</label>
+      <input id={`sr-${batch.id}`} value={rest} placeholder="Blue" maxLength={60} style={{ width: 120 }} onChange={(e) => setRest(e.target.value)} />
+      <button type="submit" className="btn sm" disabled={busy || !ok}>Split</button>
+      <button type="button" className="btn sm" onClick={() => setMode(null)}>Cancel</button>
+    </form>
+  )
+}
+
 /** Units leaving, at a price, through a place that takes a cut. */
 function SellDialog({
   name,
-  left,
+  options,
+  start,
   channels,
   people,
   money,
@@ -1014,7 +1150,10 @@ function SellDialog({
   onSell,
 }: {
   name: string
-  left: number
+  /** Every batch of this product with pieces free, by colour or version. */
+  options: PieceOption[]
+  /** The batch whose button opened the dialog. */
+  start: string
   channels: ChannelRow[]
   people: KnownPerson[]
   money: (n: number) => string
@@ -1023,6 +1162,9 @@ function SellDialog({
   onSell: (out: SellOut) => void
 }) {
   const [kind, setKind] = useState<SaleKind>('sale')
+  const [batchId, setBatchId] = useState(options.some((o) => o.batchId === start) ? start : (options[0]?.batchId ?? start))
+  const picked = options.find((o) => o.batchId === batchId)
+  const left = picked?.left ?? 0
   const [units, setUnits] = useState('1')
   const [shipIn, setShipIn] = useState('')
   const [shipOut, setShipOut] = useState('')
@@ -1068,6 +1210,16 @@ function SellDialog({
           </button>
         ))}
       </div>
+      {/* Which piece (CG, 17 Dec 2026). Only when there is a choice. */}
+      {options.length > 1 && (
+        <div className="kindpick" role="group" aria-label="Which piece" style={{ marginTop: 8 }}>
+          {options.map((o) => (
+            <button key={o.batchId} type="button" aria-pressed={batchId === o.batchId} onClick={() => setBatchId(o.batchId)}>
+              {o.label ?? `made ${o.madeOn}`} · {o.left}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="grid3">
         <div className="fld">
           <label className="lbl" htmlFor="sd-units">How many</label>
@@ -1187,6 +1339,7 @@ function SellDialog({
           style={{ marginLeft: 'auto' }}
           onClick={() =>
             onSell({
+              batchId,
               kind,
               channelId: kind === 'sale' ? channelId || null : null,
               units: n,

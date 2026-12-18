@@ -587,6 +587,22 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
   return (await backend()).saveBatch(shopId, next)
 }
 
+/** A colour or version on a Shelf batch (0054). */
+export async function setBatchLabel(shopId: string, batchId: string, label: string | null): Promise<void> {
+  return (await backend()).setBatchLabel(shopId, batchId, label)
+}
+
+/** Split pieces still on the shelf into their own colour or version. */
+export async function splitBatch(
+  shopId: string,
+  batchId: string,
+  units: number,
+  label: string,
+  restLabel?: string | null,
+): Promise<string> {
+  return (await backend()).splitBatch(shopId, batchId, units, label, restLabel)
+}
+
 export async function settleReservation(shopId: string, saleId: string, how: SettleInput): Promise<void> {
   return (await backend()).settleReservation(shopId, saleId, how)
 }

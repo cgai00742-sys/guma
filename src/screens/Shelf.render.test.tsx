@@ -39,6 +39,8 @@ const listClients = vi.fn(async () => [
 ])
 const settleReservation = vi.fn(async () => {})
 const setSalePerson = vi.fn(async () => {})
+const setBatchLabel = vi.fn(async () => {})
+const splitBatch = vi.fn(async () => 'batch-split')
 
 vi.mock('../lib/data', async () => {
   const types = await import('../lib/data.types')
@@ -46,7 +48,7 @@ vi.mock('../lib/data', async () => {
     ...types,
     listShelf, listChannels, listSales, recordSale, deleteSale,
     saveProduct, saveBatch, saveChannel, updateProduct, matchShelfPhotos, addProductPhotos, removeProductPhoto, coverProductPhoto,
-    listClients, settleReservation, setSalePerson,
+    listClients, settleReservation, setSalePerson, setBatchLabel, splitBatch,
   }
 })
 
@@ -441,3 +443,58 @@ describe('who a piece went to (CG, 22 Nov)', () => {
   })
 })
 
+
+describe('which piece left (CG, 17 Dec 2026)', () => {
+  /** Maui hang + magnet: 2 blue and 1 green, split into two batches. */
+  function maui(): ProductRow[] {
+    const base = keychains()[0].batches[0]
+    return [
+      {
+        id: 'prod-maui', name: 'Maui – hang + magnet', design_job_id: null, design_cost: null, design_hours: null, archived: 0,
+        batches: [
+          { ...base, id: 'b-blue', product_id: 'prod-maui', units_made: 2, units_sold: 0, units_left: 2, revenue: 0, fees: 0, cost_of_sold: 0, label: 'Blue' },
+          { ...base, id: 'b-green', product_id: 'prod-maui', units_made: 1, units_sold: 0, units_left: 1, revenue: 0, fees: 0, cost_of_sold: 0, label: 'Green' },
+        ],
+      },
+    ]
+  }
+
+  it('the dialog offers each colour, and the sale goes against the one picked', async () => {
+    const user = userEvent.setup()
+    products = maui()
+    await renderShelf()
+    await user.click(await screen.findByText('Maui – hang + magnet'))
+    await user.click((await screen.findAllByRole('button', { name: /donate, reserve, or sold/i }))[0])
+    const pick = screen.getByRole('group', { name: /which piece/i })
+    expect(within(pick).getByRole('button', { name: /blue · 2/i }).getAttribute('aria-pressed')).toBe('true')
+    await user.click(within(pick).getByRole('button', { name: /green · 1/i }))
+    await user.click(screen.getByRole('button', { name: /^donated$/i }))
+    await user.click(screen.getByRole('button', { name: /record it/i }))
+    await waitFor(() => expect(recordSale).toHaveBeenCalled())
+    const [, input] = recordSale.mock.calls[0] as unknown as [string, Record<string, unknown>]
+    expect(input.batchId).toBe('b-green')
+    expect(input.kind).toBe('donation')
+  })
+
+  it('no choice to make, no chips', async () => {
+    const user = userEvent.setup()
+    products = keychains()
+    await renderShelf()
+    await user.click(await screen.findByText('Hex keychain'))
+    await user.click(await screen.findByRole('button', { name: /donate, reserve, or sold/i }))
+    expect(screen.queryByRole('group', { name: /which piece/i })).toBeNull()
+  })
+
+  it('splits a batch by colour from under it', async () => {
+    const user = userEvent.setup()
+    products = keychains()
+    products[0].batches[0] = { ...products[0].batches[0], units_made: 3, units_sold: 0, units_left: 3 }
+    await renderShelf()
+    await user.click(await screen.findByText('Hex keychain'))
+    await user.click(await screen.findByRole('button', { name: /split by colour/i }))
+    await user.type(screen.getByLabelText(/^as$/i), 'Green')
+    await user.type(screen.getByLabelText(/the rest are/i), 'Blue')
+    await user.click(screen.getByRole('button', { name: /^split$/i }))
+    await waitFor(() => expect(splitBatch).toHaveBeenCalledWith(makeCtx().shop.id, 'batch-1', 1, 'Green', 'Blue'))
+  })
+})
