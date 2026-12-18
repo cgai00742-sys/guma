@@ -22,7 +22,10 @@ import {
   listingQuantity,
   mediaProblems,
   mergeTexts,
+  PARCEL_FIELDS,
+  shippingProfileInfo,
   toForm,
+  type ShippingProfileInfo,
   type ListingTexts,
   type MediaFacts,
 } from '../listing'
@@ -75,6 +78,20 @@ async function logged<T>(d: Deps, productId: string, tool: string, listingId: st
     await d.data.logProductEvent(d.shopId, productId, { tool, listingId, result: 'error', detail: `${what}: ${msg}` })
     throw e
   }
+}
+
+/**
+ * The product's shipping profile and whether it is calculated. When the
+ * saved list cannot say (the profile is new, or was saved before Guma read
+ * profile_type), the profiles are read from Etsy once more -- reads only --
+ * so a calculated profile is never mistaken for a fixed-price one.
+ */
+async function shippingOf(d: Deps, p: ProductListing): Promise<ShippingProfileInfo | null> {
+  const conn = await d.data.loadEtsyConnection(d.shopId)
+  const info = shippingProfileInfo(p.etsy_shipping_profile_id, conn?.shipping_profiles)
+  if (!info || info.kind !== null || !conn?.etsy_shop_id) return info
+  const fresh = await syncShop(d)
+  return shippingProfileInfo(p.etsy_shipping_profile_id, fresh.shipping_profiles)
 }
 
 /* ------------------------------------------------------------------ *
@@ -190,7 +207,7 @@ export async function createDraft(d: Deps, files: Files, productId: string, opts
       `This product already has Etsy listing ${p.etsy_listing_id}. Use guma_etsy_update_draft to change it; a second listing would be a duplicate.`,
     )
   const t = await texts(d)
-  const built = draftPayload(p, t)
+  const built = draftPayload(p, t, await shippingOf(d, p))
   const problems = [...(built.payload ? [] : built.problems), ...(await checkMedia(p, t, files))]
   if (problems.length) {
     await d.data.logProductEvent(d.shopId, productId, { tool: 'guma_etsy_create_draft', result: 'refused', detail: problems.join(' | ') })
@@ -260,7 +277,7 @@ export async function updateDraft(d: Deps, files: Files, productId: string, opts
   const p = await d.data.loadProductListing(d.shopId, productId)
   if (!p.etsy_listing_id) throw new Error('This product has no Etsy listing yet. Use guma_etsy_create_draft first.')
   const t = await texts(d)
-  const built = draftPayload(p, t)
+  const built = draftPayload(p, t, await shippingOf(d, p))
   const problems = [...(built.payload ? [] : built.problems), ...(opts.media ? await checkMedia(p, t, files) : [])]
   if (problems.length) {
     await d.data.logProductEvent(d.shopId, productId, { tool: 'guma_etsy_update_draft', listingId: p.etsy_listing_id, result: 'refused', detail: problems.join(' | ') })
@@ -277,6 +294,8 @@ export async function updateDraft(d: Deps, files: Files, productId: string, opts
     shipping_profile_id: x.shipping_profile_id,
     return_policy_id: x.return_policy_id,
     is_supply: x.is_supply,
+    // The parcel, only with calculated shipping (draftPayload decides).
+    ...Object.fromEntries(PARCEL_FIELDS.filter((k) => x[k] !== undefined).map((k) => [k, x[k]])),
   }
   const inventoryFields = { price: x.price, quantity: x.quantity, readiness_state_id: x.readiness_state_id }
 
@@ -292,6 +311,7 @@ export async function updateDraft(d: Deps, files: Files, productId: string, opts
     shipping_profile_id: current.shipping_profile_id,
     return_policy_id: current.return_policy_id,
     is_supply: current.is_supply,
+    ...Object.fromEntries(PARCEL_FIELDS.map((k) => [k, current[k] ?? null])),
     price: priceOf(current),
     quantity: current.quantity,
     readiness_state_id: current.readiness_state_id,

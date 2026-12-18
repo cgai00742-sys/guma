@@ -135,6 +135,12 @@ export interface ListingFields {
   etsy_readiness_state_id: string | null
   etsy_return_policy_id: string | null
   etsy_listing_id: string | null
+  /** The parcel, for calculated shipping. Optional so older callers and
+   *  tests that never ship by weight need not carry them. */
+  weight_packed_g?: number | null
+  package_l_mm?: number | null
+  package_w_mm?: number | null
+  package_h_mm?: number | null
   media: ListingMedia[]
 }
 
@@ -318,6 +324,52 @@ export interface DraftPayload {
   type: 'physical'
   is_supply: false
   tags: string[]
+  /** Only with a calculated-shipping profile: the parcel, in the units Guma
+   *  keeps (createDraftListing accepts g and mm as they are). */
+  item_weight?: number
+  item_weight_unit?: 'g'
+  item_length?: number
+  item_width?: number
+  item_height?: number
+  item_dimensions_unit?: 'mm'
+}
+
+/** The parcel fields of a payload, in the order Etsy lists them. */
+export const PARCEL_FIELDS = ['item_weight', 'item_weight_unit', 'item_length', 'item_width', 'item_height', 'item_dimensions_unit'] as const
+
+/** What Guma knows about the product's shipping profile: its kind from
+ *  Etsy's profile_type, or null when the saved profile list does not say
+ *  (not found, or saved before Guma read profile_type). */
+export interface ShippingProfileInfo {
+  id: string
+  kind: 'manual' | 'calculated' | null
+}
+
+/** The shipping profile a product points at, looked up in the saved list. */
+export function shippingProfileInfo(
+  profileId: string | null,
+  profiles: { id: string; kind?: 'manual' | 'calculated' }[] | null | undefined,
+): ShippingProfileInfo | null {
+  if (!profileId) return null
+  const found = (profiles ?? []).find((x) => x.id === profileId.trim())
+  return { id: profileId.trim(), kind: found?.kind ?? null }
+}
+
+/**
+ * The parcel a calculated-shipping listing needs, or what is missing.
+ * Etsy prices the label from it, so a draft without it would show buyers no
+ * shipping price -- refused before anything is sent.
+ */
+export function parcelProblems(p: Pick<ListingFields, 'weight_packed_g' | 'package_l_mm' | 'package_w_mm' | 'package_h_mm'>): string[] {
+  const missing: string[] = []
+  const pos = (v: number | null | undefined) => v != null && Number.isFinite(v) && v > 0
+  if (!pos(p.weight_packed_g)) missing.push('weight_packed_g (the packed weight, grams)')
+  if (!pos(p.package_l_mm)) missing.push('package length (package_mm[0])')
+  if (!pos(p.package_w_mm)) missing.push('package width (package_mm[1])')
+  if (!pos(p.package_h_mm)) missing.push('package height (package_mm[2])')
+  return missing.length
+    ? [`The shipping profile uses calculated shipping, so Etsy needs the parcel's weight and size. Missing: ${missing.join(', ')}. Set them with guma_product_upsert (weight_packed_g, package_mm) or on the product page in Guma.`]
+    : []
 }
 
 /** How many Etsy should show: Shelf stock, or the typed quantity for
@@ -336,6 +388,10 @@ const toId = (v: string | null) => (v && /^\d+$/.test(v.trim()) ? Number(v.trim(
 export function draftPayload(
   p: ListingFields,
   t: ListingTexts,
+  /** The product's shipping profile as Guma last saw it. Leave out only
+   *  where shipping is not being checked (older tests); a null kind is a
+   *  problem, because Guma cannot tell whether the parcel is needed. */
+  shippingProfile?: ShippingProfileInfo | null,
 ): { payload: DraftPayload; problems: [] } | { payload: null; problems: string[] } {
   const problems: string[] = []
   const title = (p.listing_title ?? '').trim()
@@ -361,6 +417,14 @@ export function draftPayload(
   if (shipping == null) problems.push('No shipping profile: pick one from guma_etsy_status.')
   if (readiness == null) problems.push('No processing profile (readiness state): pick one from guma_etsy_status.')
   if (returns == null) problems.push('No return policy: pick one from guma_etsy_status.')
+  const calculated = shippingProfile?.kind === 'calculated'
+  if (shipping != null && shippingProfile !== undefined) {
+    if (!shippingProfile || shippingProfile.kind === null)
+      problems.push(
+        `Guma does not know whether shipping profile ${p.etsy_shipping_profile_id} uses calculated shipping. Read the profiles again: guma_etsy_status with refresh: true, or Refresh profiles in Settings → Etsy.`,
+      )
+    else if (calculated) problems.push(...parcelProblems(p))
+  }
   if (problems.length) return { payload: null, problems }
   return {
     payload: {
@@ -377,6 +441,16 @@ export function draftPayload(
       type: 'physical',
       is_supply: false,
       tags: p.tags.map((x) => x.trim()),
+      ...(calculated
+        ? {
+            item_weight: p.weight_packed_g!,
+            item_weight_unit: 'g' as const,
+            item_length: p.package_l_mm!,
+            item_width: p.package_w_mm!,
+            item_height: p.package_h_mm!,
+            item_dimensions_unit: 'mm' as const,
+          }
+        : {}),
     },
     problems: [],
   }
@@ -427,6 +501,10 @@ export function approvalHash(p: ListingFields): string {
     quantity: listingQuantity(p),
     media: p.media.filter((m) => m.kind !== 'handout').map((m) => `${m.kind}:${m.path}`),
     ids: [p.etsy_taxonomy_id, p.etsy_shipping_profile_id, p.etsy_readiness_state_id, p.etsy_return_policy_id],
+    // Only when set, so an approval made before the parcel existed holds.
+    ...(p.weight_packed_g != null || p.package_l_mm != null || p.package_w_mm != null || p.package_h_mm != null
+      ? { parcel: [p.weight_packed_g ?? null, p.package_l_mm ?? null, p.package_w_mm ?? null, p.package_h_mm ?? null] }
+      : {}),
   }
   let h = 0x811c9dc5
   for (const ch of JSON.stringify(shape)) {

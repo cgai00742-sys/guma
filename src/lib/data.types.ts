@@ -2047,6 +2047,10 @@ export interface ProductListing {
   size_l_mm: number | null
   size_w_mm: number | null
   size_h_mm: number | null
+  /** The parcel it ships in, for Etsy's calculated shipping. */
+  package_l_mm: number | null
+  package_w_mm: number | null
+  package_h_mm: number | null
   weight_packed_g: number | null
   price: number | null
   price_basis: unknown | null
@@ -2091,6 +2095,9 @@ export interface ProductListingPatch {
   size_l_mm?: number | null
   size_w_mm?: number | null
   size_h_mm?: number | null
+  package_l_mm?: number | null
+  package_w_mm?: number | null
+  package_h_mm?: number | null
   weight_packed_g?: number | null
   shipping_cost?: number | null
   made_to_order?: boolean
@@ -2111,7 +2118,7 @@ export interface ProductListingPatch {
 export const LISTING_PATCH_FIELDS = [
   'name', 'listing_title', 'series_id', 'design_job_id', 'material_id', 'printer_id', 'grams_per_unit',
   'print_hours_per_unit', 'finishing_hours_per_unit', 'size_l_mm', 'size_w_mm', 'size_h_mm',
-  'weight_packed_g', 'shipping_cost', 'made_to_order', 'listing_quantity', 'processing_days',
+  'package_l_mm', 'package_w_mm', 'package_h_mm', 'weight_packed_g', 'shipping_cost', 'made_to_order', 'listing_quantity', 'processing_days',
   'description_md', 'tags', 'has_magnets', 'uses_copernicus', 'when_made', 'etsy_taxonomy_id',
   'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'listing_status',
 ] as const satisfies readonly (keyof ProductListingPatch)[]
@@ -2130,6 +2137,10 @@ export interface EtsyProfile {
   title: string
   /** Anything else worth showing: processing days, return window. */
   detail?: string
+  /** Shipping profiles only: Etsy's profile_type. Calculated shipping prices
+   *  the label from the parcel, so the listing must carry its weight and
+   *  size. Missing on profiles saved before Guma read it. */
+  kind?: 'manual' | 'calculated'
 }
 
 export interface EtsyConnectionRow {
@@ -2193,6 +2204,9 @@ export function listingFromRow(r: Record<string, any>, unitsLeft: number, media:
     size_l_mm: numOrNull(r.size_l_mm),
     size_w_mm: numOrNull(r.size_w_mm),
     size_h_mm: numOrNull(r.size_h_mm),
+    package_l_mm: numOrNull(r.package_l_mm),
+    package_w_mm: numOrNull(r.package_w_mm),
+    package_h_mm: numOrNull(r.package_h_mm),
     weight_packed_g: numOrNull(r.weight_packed_g),
     price: numOrNull(r.price),
     price_basis: basis,
@@ -2259,7 +2273,9 @@ export function profilesFrom(kind: 'shipping' | 'readiness' | 'returns', results
   return (results ?? []).map((x) => {
     if (kind === 'shipping') {
       const days = x.min_processing_days != null ? ` · ${x.min_processing_days}–${x.max_processing_days} days` : ''
-      return { id: String(x.shipping_profile_id), title: String(x.title ?? 'Shipping profile'), detail: `${x.origin_country_iso ?? ''}${days}`.trim() }
+      const kind = x.profile_type === 'calculated' ? 'calculated' : x.profile_type === 'manual' ? 'manual' : undefined
+      const detail = [`${x.origin_country_iso ?? ''}${days}`.trim(), kind === 'calculated' ? 'calculated shipping' : ''].filter(Boolean).join(' · ')
+      return { id: String(x.shipping_profile_id), title: String(x.title ?? 'Shipping profile'), detail, ...(kind ? { kind } : {}) }
     }
     if (kind === 'readiness') {
       const id = x.readiness_state_definition_id ?? x.readiness_state_id ?? x.id

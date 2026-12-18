@@ -22,7 +22,7 @@ import {
   setProductMedia,
 } from '../lib/data'
 import type { EtsyConnectionRow } from '../lib/data.types'
-import { approvalHash, draftPayload, mergeTexts, parseTags, requiredBlocks, TAGS_MAX, TITLE_MAX, withBlocks, type ListingTexts } from '../lib/listing'
+import { approvalHash, draftPayload, mergeTexts, parseTags, requiredBlocks, shippingProfileInfo, TAGS_MAX, TITLE_MAX, withBlocks, type ListingTexts } from '../lib/listing'
 import { publishBlocker } from '../lib/etsy/listings'
 import { productMargin } from '../lib/productPrice'
 import { toRateSet } from '../lib/data.types'
@@ -47,6 +47,10 @@ interface Form {
   grams_per_unit: string
   print_hours_per_unit: string
   finishing_hours_per_unit: string
+  weight_packed_g: string
+  package_l_mm: string
+  package_w_mm: string
+  package_h_mm: string
 }
 
 const toForm = (p: ProductListing): Form => ({
@@ -69,6 +73,10 @@ const toForm = (p: ProductListing): Form => ({
   grams_per_unit: p.grams_per_unit == null ? '' : String(p.grams_per_unit),
   print_hours_per_unit: p.print_hours_per_unit == null ? '' : String(p.print_hours_per_unit),
   finishing_hours_per_unit: p.finishing_hours_per_unit == null ? '' : String(p.finishing_hours_per_unit),
+  weight_packed_g: p.weight_packed_g == null ? '' : String(p.weight_packed_g),
+  package_l_mm: p.package_l_mm == null ? '' : String(p.package_l_mm),
+  package_w_mm: p.package_w_mm == null ? '' : String(p.package_w_mm),
+  package_h_mm: p.package_h_mm == null ? '' : String(p.package_h_mm),
 })
 
 /** "photo: /path", one per line; a bare path is a photo. */
@@ -126,8 +134,9 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm({ ...form, [k]: v })
   const tags = parseTags(form.tags)
-  const preview = { ...p, listing_title: form.listing_title, description_md: form.description_md, tags, price: n(form.price), made_to_order: form.made_to_order, listing_quantity: n(form.listing_quantity), has_magnets: form.has_magnets, uses_copernicus: form.uses_copernicus, etsy_taxonomy_id: form.etsy_taxonomy_id || null, etsy_shipping_profile_id: form.etsy_shipping_profile_id || null, etsy_readiness_state_id: form.etsy_readiness_state_id || null, etsy_return_policy_id: form.etsy_return_policy_id || null }
-  const problems = draftPayload(preview, texts).problems
+  const preview = { ...p, listing_title: form.listing_title, description_md: form.description_md, tags, price: n(form.price), made_to_order: form.made_to_order, listing_quantity: n(form.listing_quantity), has_magnets: form.has_magnets, uses_copernicus: form.uses_copernicus, etsy_taxonomy_id: form.etsy_taxonomy_id || null, etsy_shipping_profile_id: form.etsy_shipping_profile_id || null, etsy_readiness_state_id: form.etsy_readiness_state_id || null, etsy_return_policy_id: form.etsy_return_policy_id || null, weight_packed_g: n(form.weight_packed_g), package_l_mm: n(form.package_l_mm), package_w_mm: n(form.package_w_mm), package_h_mm: n(form.package_h_mm) }
+  const shipping = shippingProfileInfo(preview.etsy_shipping_profile_id, conn?.shipping_profiles)
+  const problems = draftPayload(preview, texts, shipping).problems
   const dirty = JSON.stringify(form) !== JSON.stringify(toForm(p))
   const approved = !!p.publish_approved_hash && p.publish_approved_hash === approvalHash(p)
   const blocker = publishBlocker(p)
@@ -190,6 +199,10 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
         grams_per_unit: n(form.grams_per_unit),
         print_hours_per_unit: n(form.print_hours_per_unit),
         finishing_hours_per_unit: n(form.finishing_hours_per_unit),
+        weight_packed_g: n(form.weight_packed_g),
+        package_l_mm: n(form.package_l_mm),
+        package_w_mm: n(form.package_w_mm),
+        package_h_mm: n(form.package_h_mm),
       })
       // The price is the person's, typed here. No tool can set it.
       if (n(form.price) !== p.price || check) await setProductEtsy(shopId, productId, { price: n(form.price), price_basis: check })
@@ -306,6 +319,19 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
           <label className="lbl" htmlFor={`el-tax-${p.id}`}>Etsy category (taxonomy id)</label>
           <input id={`el-tax-${p.id}`} value={form.etsy_taxonomy_id} onChange={(e) => set('etsy_taxonomy_id', e.target.value.trim())} placeholder="Claude finds it with guma_etsy_taxonomy_search" />
         </div>
+      </div>
+      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8, fontSize: 13, alignItems: 'center' }}>
+        <span className="lbl" style={{ margin: 0 }}>
+          Parcel{shipping?.kind === 'calculated' ? ' (needed: calculated shipping)' : ''}
+        </span>
+        <label>Packed weight, g <input type="number" min="0" style={{ width: 70 }} value={form.weight_packed_g} onChange={(e) => set('weight_packed_g', e.target.value)} /></label>
+        <label>Box L×W×H, mm{' '}
+          <input type="number" min="0" aria-label="Box length, mm" style={{ width: 60 }} value={form.package_l_mm} onChange={(e) => set('package_l_mm', e.target.value)} />
+          {' × '}
+          <input type="number" min="0" aria-label="Box width, mm" style={{ width: 60 }} value={form.package_w_mm} onChange={(e) => set('package_w_mm', e.target.value)} />
+          {' × '}
+          <input type="number" min="0" aria-label="Box height, mm" style={{ width: 60 }} value={form.package_h_mm} onChange={(e) => set('package_h_mm', e.target.value)} />
+        </label>
       </div>
       <div className="fld" style={{ marginTop: 8 }}>
         <label className="lbl" htmlFor={`el-media-${p.id}`}>Files, in order (first photo is the hero)</label>

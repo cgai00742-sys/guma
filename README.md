@@ -209,6 +209,16 @@ buyer through your Etsy shipping profile, not built into the price.
 Every Etsy call is written to the product's activity log (Shelf → the
 product → Etsy listing → Activity).
 
+**Calculated shipping.** When a product's shipping profile uses Etsy's
+calculated shipping (Guma reads each profile's type when it reads the
+profiles), the draft must say what the parcel weighs and measures: the
+product's *packed weight* (`weight_packed_g`, piece plus box and padding) and
+*box size* (`package_mm`, L × W × H, separate from the piece's own size). They
+go to Etsy as `item_weight` in g and `item_length/width/height` in mm, on
+create and on update, and show in the dry run. A calculated-shipping product
+missing any of them is refused before anything is sent. With a fixed-price
+profile they are not sent.
+
 ## The one rule
 
 **The AI reads the mess. The math stays deterministic.**

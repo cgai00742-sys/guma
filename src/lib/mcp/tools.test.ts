@@ -820,11 +820,28 @@ describe('the catalog and Etsy drafts (CG, 17 Dec 2026)', () => {
           return ok({ listing_id: 1700000001, state: 'draft', title: 'Old title', description: 'old', tags: ['maui'], price: { amount: 700, divisor: 100 }, quantity: 3, taxonomy_id: 1234, shipping_profile_id: 11, return_policy_id: 33, readiness_state_id: 22, who_made: 'i_did', when_made: '2020_2026', is_supply: false, url: 'https://www.etsy.com/listing/1700000001', images: [{ listing_image_id: 500, rank: 1 }] })
         if (u.pathname === '/v3/application/listings/1700000001/inventory' && (init.method ?? 'GET') === 'GET')
           return ok({ products: [{ sku: '', property_values: [], offerings: [{ price: { amount: 700, divisor: 100 }, quantity: 3, is_enabled: true }] }], price_on_property: [], quantity_on_property: [], sku_on_property: [] })
+        if (u.pathname === '/v3/application/users/me') return ok({ user_id: 9, shop_id: 42 })
+        if (u.pathname === '/v3/application/shops/42') return ok({ shop_name: 'OceaniaArtCreations' })
+        if (u.pathname === '/v3/application/shops/42/shipping-profiles')
+          return ok({ results: [
+            { shipping_profile_id: 11, title: 'Default', origin_country_iso: 'US', profile_type: 'manual' },
+            { shipping_profile_id: 12, title: 'USPS calculated', origin_country_iso: 'US', profile_type: 'calculated' },
+          ] })
+        if (u.pathname === '/v3/application/shops/42/readiness-state-definitions') return ok({ results: [{ readiness_state_id: 22, readiness_state: 'made_to_order', min_processing_days: 1, max_processing_days: 3 }] })
+        if (u.pathname === '/v3/application/shops/42/policies/return') return ok({ results: [{ return_policy_id: 33, accepts_returns: true, return_deadline: 14 }] })
         if (init.method === 'PUT' || init.method === 'PATCH') return ok({ listing_id: 1700000001, state: 'draft' })
         return ok({ error: `fake Etsy has no ${init.method} ${u.pathname}` }, 404)
       }) as unknown as typeof fetch,
     })
-    await k.local.saveEtsyConnection(k.ctx.shop.id, { etsy_shop_id: '42', etsy_shop_name: 'OceaniaArtCreations', etsy_user_id: '9' })
+    await k.local.saveEtsyConnection(k.ctx.shop.id, {
+      etsy_shop_id: '42',
+      etsy_shop_name: 'OceaniaArtCreations',
+      etsy_user_id: '9',
+      shipping_profiles: [
+        { id: '11', title: 'Default', kind: 'manual' },
+        { id: '12', title: 'USPS calculated', kind: 'calculated' },
+      ],
+    })
     await k.local.saveListingTexts(k.ctx.shop.id, { pacioos_ack: 'PacIOOS acknowledgement for this test.' })
     const { mergeTexts, requiredBlocks, withBlocks } = await import('../listing')
     const texts = mergeTexts((await k.local.loadListingTexts(k.ctx.shop.id)) as never)
@@ -926,6 +943,76 @@ describe('the catalog and Etsy drafts (CG, 17 Dec 2026)', () => {
       expect(calls.some((c) => c.method === 'PUT')).toBe(false) // price 7, quantity 3: unchanged
       const patch = new URLSearchParams(String(calls.find((c) => c.method === 'PATCH')!.body))
       expect(patch.get('state')).toBeNull()
+    } finally {
+      done()
+    }
+  })
+
+  it('sends the parcel only with a calculated shipping profile, in g and mm, and shows it in the dry run (CG, 18 Dec 2026)', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      const manual = await k.call('guma_etsy_create_draft', { product_id: id, dry_run: true })
+      expect(Object.keys(manual.request.body).filter((x) => x.startsWith('item_'))).toEqual([])
+      await k.call('guma_product_upsert', { product_id: id, etsy_shipping_profile_id: '12', weight_packed_g: 140, package_mm: [180, 130, 40], size_mm: [161, 109, 22] })
+      const r = await k.call('guma_etsy_create_draft', { product_id: id, dry_run: true })
+      expect(r.request.body).toMatchObject({ shipping_profile_id: 12, item_weight: 140, item_weight_unit: 'g', item_length: 180, item_width: 130, item_height: 40, item_dimensions_unit: 'mm' })
+      expect(calls).toEqual([])
+      await k.call('guma_etsy_create_draft', { product_id: id })
+      const sent = new URLSearchParams(String(calls.find((c) => c.url.endsWith('/shops/42/listings'))!.body))
+      expect([sent.get('item_weight'), sent.get('item_weight_unit'), sent.get('item_length'), sent.get('item_dimensions_unit')]).toEqual(['140', 'g', '180', 'mm'])
+    } finally {
+      done()
+    }
+  })
+
+  it('refuses a calculated-shipping draft missing the packed weight or any box side, naming each, before calling Etsy', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      await k.call('guma_product_upsert', { product_id: id, etsy_shipping_profile_id: '12', size_mm: [161, 109, 22] })
+      const err = await k.call('guma_etsy_create_draft', { product_id: id, dry_run: true }).catch((e: Error) => e.message)
+      expect(err).toMatch(/calculated shipping/)
+      expect(err).toMatch(/weight_packed_g/)
+      expect(err).toMatch(/package length.*package width.*package height/)
+      await k.call('guma_product_upsert', { product_id: id, weight_packed_g: 140 })
+      await expect(k.call('guma_etsy_create_draft', { product_id: id })).rejects.toThrow(/Missing: package length/)
+      expect(calls).toEqual([])
+      const view = await k.call('guma_product_get', { product_id: id })
+      expect(view.shipping_profile_kind).toBe('calculated')
+      expect(view.ready_for_etsy).toBe(false)
+      await expect(k.call('guma_product_upsert', { product_id: id, package_mm: [180, 0, 40] })).rejects.toThrow(/package_mm/)
+    } finally {
+      done()
+    }
+  })
+
+  it('reads the profiles again when the saved one does not say whether it is calculated', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      await k.local.saveEtsyConnection(k.ctx.shop.id, { shipping_profiles: [{ id: '11', title: 'Default' }, { id: '12', title: 'USPS' }] })
+      await k.call('guma_product_upsert', { product_id: id, etsy_shipping_profile_id: '12' })
+      expect((await k.call('guma_product_get', { product_id: id })).problems.join(' ')).toMatch(/does not know whether shipping profile 12/)
+      await expect(k.call('guma_etsy_create_draft', { product_id: id, dry_run: true })).rejects.toThrow(/calculated shipping.*Missing/)
+      expect(calls.map((c) => c.method)).toEqual(calls.map(() => 'GET'))
+      expect(calls.some((c) => c.url.endsWith('/shipping-profiles'))).toBe(true)
+      const conn = await k.local.loadEtsyConnection(k.ctx.shop.id)
+      expect(conn!.shipping_profiles.find((x) => x.id === '12')!.kind).toBe('calculated')
+    } finally {
+      done()
+    }
+  })
+
+  it('updates the parcel on a calculated-shipping draft through the listing PATCH', async () => {
+    const { k, id, calls, done } = await etsyKit()
+    try {
+      await k.call('guma_product_upsert', { product_id: id, etsy_shipping_profile_id: '12', weight_packed_g: 140, package_mm: [180, 130, 40] })
+      await k.call('guma_etsy_create_draft', { product_id: id })
+      calls.length = 0
+      const dry = await k.call('guma_etsy_update_draft', { product_id: id, dry_run: true })
+      expect(dry.diff.find((c: any) => c.field === 'item_weight')).toEqual({ field: 'item_weight', before: null, after: 140 })
+      expect(dry.requests[0].body).toMatchObject({ item_weight_unit: 'g', item_height: 40, item_dimensions_unit: 'mm' })
+      await k.call('guma_etsy_update_draft', { product_id: id })
+      const patch = new URLSearchParams(String(calls.find((c) => c.method === 'PATCH')!.body))
+      expect([patch.get('item_weight'), patch.get('item_width'), patch.get('item_dimensions_unit')]).toEqual(['140', '130', 'mm'])
     } finally {
       done()
     }

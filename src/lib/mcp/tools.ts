@@ -64,6 +64,7 @@ import {
   mergeTexts,
   parseTags,
   requiredBlocks,
+  shippingProfileInfo,
   tagProblems,
   titleProblems,
   type MediaFacts,
@@ -777,12 +778,15 @@ void openFile
 /** A product as a model should see it: what it is, and what stops it going to Etsy. */
 async function productView(ctx: ShopContext, p: ProductListing) {
   const t = mergeTexts((await local.loadListingTexts(ctx.shop.id)) as never)
-  const built = draftPayload(p, t)
+  const conn = await local.loadEtsyConnection(ctx.shop.id)
+  const shipping = shippingProfileInfo(p.etsy_shipping_profile_id, conn?.shipping_profiles)
+  const built = draftPayload(p, t, shipping)
   const blocks = requiredBlocks(p, t)
   return {
     ...p,
     required_blocks: blocks.map((b) => ({ label: b.label, text: b.text || null })),
     missing_blocks: blockProblems(p.description_md, blocks),
+    shipping_profile_kind: shipping?.kind ?? null,
     ready_for_etsy: built.problems.length === 0,
     problems: built.problems,
     approved_for_publishing: !!p.publish_approved_hash && p.publish_approved_hash === approvalHash(p),
@@ -800,8 +804,13 @@ const PRODUCT_PROPS = {
   grams_per_unit: num('Material per piece, grams.'),
   print_hours_per_unit: num('Machine hours per piece.'),
   finishing_hours_per_unit: num('Hands-on finishing hours per piece.'),
-  size_mm: { type: 'array', items: { type: 'number' }, description: '[L, W, H] in millimetres.' },
-  weight_packed_g: num('Weight packed for posting, grams.'),
+  size_mm: { type: 'array', items: { type: 'number' }, description: 'The piece itself: [L, W, H] in millimetres.' },
+  package_mm: {
+    type: 'array',
+    items: { type: 'number' },
+    description: 'The parcel it ships in, [L, W, H] in millimetres. Needed, with weight_packed_g, when its shipping profile uses calculated shipping.',
+  },
+  weight_packed_g: num('Weight packed for posting (piece, box and padding), grams. Sent to Etsy as item_weight with calculated shipping.'),
   made_to_order: bool('True when it is printed after an order. Then quantity comes from listing_quantity, not Shelf stock.'),
   listing_quantity: num('Made to order only: how many Etsy may sell before you restock the listing.'),
   processing_days: num('Days to make and send.'),
@@ -875,6 +884,11 @@ export function catalogTools(): ToolDef[] {
           const s = Array.isArray(a.size_mm) ? a.size_mm.map(Number) : []
           if (s.length !== 3 || s.some((x: number) => !(x > 0))) problems.push('size_mm is [L, W, H], three positive numbers.')
           else [patch.size_l_mm, patch.size_w_mm, patch.size_h_mm] = s
+        }
+        if ('package_mm' in a) {
+          const s = Array.isArray(a.package_mm) ? a.package_mm.map(Number) : []
+          if (s.length !== 3 || s.some((x: number) => !(x > 0))) problems.push('package_mm is [L, W, H], three positive numbers.')
+          else [patch.package_l_mm, patch.package_w_mm, patch.package_h_mm] = s
         }
         const media: { kind: ProductMediaKind; path: string }[] | null =
           'photos' in a || 'videos' in a || 'handout' in a ? [] : null

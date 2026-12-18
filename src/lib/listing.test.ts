@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { profilesFrom } from './data.types'
 import {
   DEFAULT_TEXTS,
   approvalHash,
@@ -9,6 +10,7 @@ import {
   mergeTexts,
   parseTags,
   requiredBlocks,
+  shippingProfileInfo,
   tagProblems,
   titleProblems,
   withBlocks,
@@ -176,5 +178,44 @@ describe('diff and approval', () => {
     expect(approvalHash(p)).toBe(approvalHash({ ...p }))
     expect(approvalHash({ ...p, price: 8 })).not.toBe(approvalHash(p))
     expect(approvalHash({ ...p, media: [{ kind: 'photo', path: '/a/other.jpg' }] })).not.toBe(approvalHash(p))
+  })
+})
+
+describe('the parcel for calculated shipping (CG, 18 Dec 2026)', () => {
+  const base = {
+    id: 'p1', name: 'Maui', listing_title: 'Maui relief magnet', description_md: '', tags: ['maui'], price: 10,
+    made_to_order: false, listing_quantity: null, units_left: 2, processing_days: 3, has_magnets: false, uses_copernicus: false,
+    when_made: null, etsy_taxonomy_id: '1075', etsy_shipping_profile_id: '12', etsy_readiness_state_id: '22',
+    etsy_return_policy_id: '33', etsy_listing_id: null, media: [],
+  }
+  const texts = { ...DEFAULT_TEXTS, pacioos_ack: 'Data provided by PacIOOS.' }
+  const withText = { ...base, description_md: withBlocks('A map.', requiredBlocks(base, texts)) }
+  const parcel = { weight_packed_g: 140, package_l_mm: 180, package_w_mm: 130, package_h_mm: 40 }
+
+  it('adds item_* in g and mm with a calculated profile', () => {
+    const r = draftPayload({ ...withText, ...parcel }, texts, { id: '12', kind: 'calculated' })
+    expect(r.problems).toEqual([])
+    expect(r.payload).toMatchObject({ item_weight: 140, item_weight_unit: 'g', item_length: 180, item_width: 130, item_height: 40, item_dimensions_unit: 'mm' })
+  })
+  it('leaves them out with a manual profile, even when set', () => {
+    const r = draftPayload({ ...withText, ...parcel }, texts, { id: '12', kind: 'manual' })
+    expect(Object.keys(r.payload!).filter((k) => k.startsWith('item_'))).toEqual([])
+  })
+  it('names every missing part', () => {
+    const r = draftPayload({ ...withText, package_w_mm: 130 }, texts, { id: '12', kind: 'calculated' })
+    expect(r.problems.join(' ')).toMatch(/Missing: weight_packed_g \(the packed weight, grams\), package length \(package_mm\[0\]\), package height/)
+  })
+  it('refuses when the profile kind is not known', () => {
+    expect(draftPayload(withText, texts, { id: '12', kind: null }).problems.join(' ')).toMatch(/does not know whether shipping profile 12/)
+    expect(draftPayload(withText, texts, shippingProfileInfo('12', [{ id: '11', kind: 'manual' }])).problems).toHaveLength(1)
+  })
+  it('reads profile_type from Etsy', () => {
+    const [m, c, u] = profilesFrom('shipping', [
+      { shipping_profile_id: 1, title: 'A', origin_country_iso: 'US', profile_type: 'manual' },
+      { shipping_profile_id: 2, title: 'B', origin_country_iso: 'US', profile_type: 'calculated' },
+      { shipping_profile_id: 3, title: 'C', origin_country_iso: 'US' },
+    ])
+    expect([m!.kind, c!.kind, u!.kind]).toEqual(['manual', 'calculated', undefined])
+    expect(c!.detail).toBe('US · calculated shipping')
   })
 })
