@@ -39,8 +39,17 @@ const listClients = vi.fn(async () => [
 ])
 const settleReservation = vi.fn(async () => {})
 const setSalePerson = vi.fn(async () => {})
-const setBatchLabel = vi.fn(async () => {})
-const splitBatch = vi.fn(async () => 'batch-split')
+const recolorPieces = vi.fn(async () => 'batch-split')
+const BLUE = { id: 'c-blue', name: 'Blue', hex: '#2f7fd6', etsy_color: 'Blue', sort: 1, archived: 0 }
+const GREEN = { id: 'c-green', name: 'Green', hex: '#3fa66a', etsy_color: 'Green', sort: 2, archived: 0 }
+let colors = [BLUE, GREEN]
+let families: { id: string; name: string; series_id: string | null; sort: number; archived: number }[] = []
+const listColors = vi.fn(async () => colors)
+const listFamilies = vi.fn(async () => families)
+const listSeries = vi.fn(async () => [{ id: 's-bathy', name: 'BathyTopo', brief: null, parentId: null, createdAt: '', archivedAt: null }])
+const listJobs = vi.fn(async () => [] as unknown[])
+const saveFamily = vi.fn(async () => 'fam-new')
+const deleteFamily = vi.fn(async () => {})
 
 vi.mock('../lib/data', async () => {
   const types = await import('../lib/data.types')
@@ -48,7 +57,8 @@ vi.mock('../lib/data', async () => {
     ...types,
     listShelf, listChannels, listSales, recordSale, deleteSale,
     saveProduct, saveBatch, saveChannel, updateProduct, matchShelfPhotos, addProductPhotos, removeProductPhoto, coverProductPhoto,
-    listClients, settleReservation, setSalePerson, setBatchLabel, splitBatch,
+    listClients, settleReservation, setSalePerson, recolorPieces,
+    listColors, listFamilies, listSeries, listJobs, saveFamily, deleteFamily,
   }
 })
 
@@ -444,30 +454,44 @@ describe('who a piece went to (CG, 22 Nov)', () => {
 })
 
 
-describe('which piece left (CG, 17 Dec 2026)', () => {
+describe('which piece left, by color (CG, 17 and 19 Dec 2026)', () => {
   /** Maui hang + magnet: 2 blue and 1 green, split into two batches. */
-  function maui(): ProductRow[] {
+  function maui(familyId: string | null = null): ProductRow[] {
     const base = keychains()[0].batches[0]
     return [
       {
-        id: 'prod-maui', name: 'Maui – hang + magnet', design_job_id: null, design_cost: null, design_hours: null, archived: 0,
+        id: 'prod-maui', name: 'Maui – Hang + magnet · 1:465k', design_job_id: null, design_cost: null, design_hours: null, archived: 0,
+        family_id: familyId, scale: '1:465k',
         batches: [
-          { ...base, id: 'b-blue', product_id: 'prod-maui', units_made: 2, units_sold: 0, units_left: 2, revenue: 0, fees: 0, cost_of_sold: 0, label: 'Blue' },
-          { ...base, id: 'b-green', product_id: 'prod-maui', units_made: 1, units_sold: 0, units_left: 1, revenue: 0, fees: 0, cost_of_sold: 0, label: 'Green' },
+          { ...base, id: 'b-blue', product_id: 'prod-maui', units_made: 2, units_sold: 0, units_left: 2, revenue: 0, fees: 0, cost_of_sold: 0, color_id: 'c-blue' },
+          { ...base, id: 'b-green', product_id: 'prod-maui', units_made: 1, units_sold: 0, units_left: 1, revenue: 0, fees: 0, cost_of_sold: 0, color_id: 'c-green' },
         ],
       },
     ]
   }
 
-  it('the dialog offers each colour, and the sale goes against the one picked', async () => {
+  beforeEach(() => {
+    colors = [BLUE, GREEN]
+    families = []
+  })
+
+  it('the row shows what is left in each color', async () => {
+    products = maui()
+    await renderShelf()
+    await screen.findByText('Maui – Hang + magnet · 1:465k')
+    expect(screen.getByRole('button', { name: /^blue 2$/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^green 1$/i })).toBeTruthy()
+  })
+
+  it('the dialog offers each color, and the sale goes against the one picked', async () => {
     const user = userEvent.setup()
     products = maui()
     await renderShelf()
-    await user.click(await screen.findByText('Maui – hang + magnet'))
+    await user.click(await screen.findByText('Maui – Hang + magnet · 1:465k'))
     await user.click((await screen.findAllByRole('button', { name: /donate, reserve, or sold/i }))[0])
     const pick = screen.getByRole('group', { name: /which piece/i })
-    expect(within(pick).getByRole('button', { name: /blue · 2/i }).getAttribute('aria-pressed')).toBe('true')
-    await user.click(within(pick).getByRole('button', { name: /green · 1/i }))
+    expect(within(pick).getByRole('button', { name: /blue · 2 left/i }).getAttribute('aria-pressed')).toBe('true')
+    await user.click(within(pick).getByRole('button', { name: /green · 1 left/i }))
     await user.click(screen.getByRole('button', { name: /^donated$/i }))
     await user.click(screen.getByRole('button', { name: /record it/i }))
     await waitFor(() => expect(recordSale).toHaveBeenCalled())
@@ -485,16 +509,56 @@ describe('which piece left (CG, 17 Dec 2026)', () => {
     expect(screen.queryByRole('group', { name: /which piece/i })).toBeNull()
   })
 
-  it('splits a batch by colour from under it', async () => {
+  it('sets the color of some pieces from under the batch, with a tap', async () => {
     const user = userEvent.setup()
     products = keychains()
     products[0].batches[0] = { ...products[0].batches[0], units_made: 3, units_sold: 0, units_left: 3 }
     await renderShelf()
     await user.click(await screen.findByText('Hex keychain'))
-    await user.click(await screen.findByRole('button', { name: /split by colour/i }))
-    await user.type(screen.getByLabelText(/^as$/i), 'Green')
-    await user.type(screen.getByLabelText(/the rest are/i), 'Blue')
-    await user.click(screen.getByRole('button', { name: /^split$/i }))
-    await waitFor(() => expect(splitBatch).toHaveBeenCalledWith(makeCtx().shop.id, 'batch-1', 1, 'Green', 'Blue'))
+    await user.click(await screen.findByRole('button', { name: /set color/i }))
+    const n = screen.getByLabelText(/how many of the 3 here/i)
+    await user.clear(n)
+    await user.type(n, '1')
+    await user.click(within(screen.getByRole('group', { name: /^color$/i })).getByRole('button', { name: /^green$/i }))
+    await waitFor(() => expect(recolorPieces).toHaveBeenCalledWith(makeCtx().shop.id, 'batch-1', 1, 'c-green'))
+  })
+})
+
+describe('families (CG, 19 Dec 2026)', () => {
+  beforeEach(() => {
+    colors = [BLUE, GREEN]
+    families = [{ id: 'fam-maui', name: 'Maui', series_id: 's-bathy', sort: 0, archived: 0 }]
+  })
+
+  it('a family is one row under its series that opens into its sizes, short-named', async () => {
+    const user = userEvent.setup()
+    const base = keychains()[0].batches[0]
+    products = [
+      { id: 'p1', name: 'Maui – Hang + magnet · 1:465k', design_job_id: null, design_cost: null, design_hours: null, archived: 0, family_id: 'fam-maui', scale: '1:465k',
+        batches: [{ ...base, id: 'b1', product_id: 'p1', units_made: 3, units_sold: 1, units_left: 2, revenue: 0, fees: 0, cost_of_sold: 0, color_id: 'c-blue' }] },
+      { id: 'p2', name: 'Maui – 2mm top', design_job_id: null, design_cost: null, design_hours: null, archived: 0, family_id: 'fam-maui', scale: null,
+        batches: [{ ...base, id: 'b2', product_id: 'p2', units_made: 1, units_sold: 0, units_left: 1, revenue: 0, fees: 0, cost_of_sold: 0 }] },
+      ...keychains(),
+    ]
+    await renderShelf()
+    expect(await screen.findByText('BathyTopo')).toBeTruthy()
+    const fam = screen.getByRole('button', { name: /maui/i, expanded: false })
+    expect(screen.queryByText('Hang + magnet · 1:465k')).toBeNull()
+    expect(screen.getByText(/not in a family yet/i)).toBeTruthy()
+    await user.click(fam)
+    expect(await screen.findByText('Hang + magnet · 1:465k')).toBeTruthy()
+    expect(screen.getByText('2mm top')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /1 · color\?/i })).toBeTruthy()
+  })
+
+  it('suggests grouping by the project things were made in, and groups them', async () => {
+    const user = userEvent.setup()
+    families = []
+    listJobs.mockResolvedValueOnce([{ jobId: 'job-1', title: 'Keychain BathyTopo', facts: { seriesId: 's-bathy' } }])
+    products = keychains()
+    await renderShelf()
+    await user.click(await screen.findByRole('button', { name: /group it/i }))
+    await waitFor(() => expect(saveFamily).toHaveBeenCalledWith(makeCtx().shop.id, null, { name: 'Keychain', seriesId: 's-bathy' }))
+    await waitFor(() => expect(updateProduct).toHaveBeenCalledWith(makeCtx().shop.id, 'prod-1', { familyId: 'fam-new' }))
   })
 })

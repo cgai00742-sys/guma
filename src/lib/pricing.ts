@@ -170,7 +170,7 @@ export interface QuoteAdjustment {
   key: string
   label: string
   amount: number
-  /** '+' adds, '-' subtracts — drives the sign and the colour */
+  /** '+' adds, '-' subtracts — drives the sign and the color */
   sign: '+' | '-'
   ink: string
 }

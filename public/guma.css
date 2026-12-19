@@ -27,7 +27,7 @@
         · --ember and --teal are FREELY OVERRIDABLE per install by app-config.js
           (customer accent + chart secondary). Washes and tinted borders are
           DERIVED with color-mix() from their base token, so a swap restyles
-          them automatically and can never touch the identity colour.
+          them automatically and can never touch the identity color.
    4. TWO REGISTERS — cinematic where you PASS THROUGH, calm where you WORK.
       Cinematic (glow, gradient fields, depth): the top bar and module switcher,
       the sign-in screen, wall-mounted floor displays (.wall), empty and error
@@ -56,7 +56,7 @@
    - --ember and --teal are overridden at runtime by app-config.js. Keep them as
      custom properties; never hard-code either value in a rule.
    - --biolum is NOT overridable. If a customer asks for it, they're asking for
-     a different product's colour; give them --ember.
+     a different product's color; give them --ember.
    - --ember-dim is derived from --ember, so it follows an accent override.
    - Several generation sites emit INLINE styles (stage colors on .bar, priority
      dots, .flagtag colors, part-card borders). Those win over this file by
@@ -291,7 +291,7 @@ footer.app,footer{
    which the first version was not: "current" was --txt on a 10%-ember
    wash, which is a faint tint behind body-grey -- reported as "the
    highlighted version is super hard to read". Each state now differs in
-   WEIGHT and FILL, not only in a border colour, so the rail reads without
+   WEIGHT and FILL, not only in a border color, so the rail reads without
    anybody comparing two chips side by side.
      cleared  green tick, green text, quiet green field
      current  solid accent, ink text, bold -- the only filled chip
@@ -923,7 +923,7 @@ body:has(.board) main *:has(>.board),.wrap:has(.board){
 .proj .barwrap{flex:1;margin-top:0}
 .proj .pct{font-size:10px;color:var(--txt-3)}
 
-/* Priority — a .badge with a fixed hue per level. Reads as a colour at speed,
+/* Priority — a .badge with a fixed hue per level. Reads as a color at speed,
    still says the word up close. */
 .badge.p-urgent{background:var(--red);color:var(--ink)}
 .badge.p-high{background:var(--warn);color:var(--ink)}
@@ -1497,7 +1497,7 @@ tr.row:focus-visible td{background:var(--panel-2);outline:2px solid var(--info);
 }
 .pane .empty{background:none}
 
-/* LIVE — the locked identity colour means "this is happening right now", and it
+/* LIVE — the locked identity color means "this is happening right now", and it
    is the only thing in the calm register permitted to glow. The app adds .live. */
 .live,.bar.live,.fill.live,.bp-bar.live{
   background:linear-gradient(90deg, var(--biolum), color-mix(in srgb, var(--biolum) 60%, var(--violet)));
@@ -1540,7 +1540,7 @@ td.cell.busy.live,.tlseg.live{box-shadow:0 0 12px color-mix(in srgb, var(--biolu
 .proj.dropped{animation:gumasettle .34s cubic-bezier(.2,.85,.3,1) both}
 
 /* 3 · Stage advance. The gate has been cleared and the project moves — a single
-      sweep of the identity colour across the card and its new stage chip. */
+      sweep of the identity color across the card and its new stage chip. */
 @keyframes gumasweep{
   0%{background-position:-140% 0;opacity:0}
   18%{opacity:1}
@@ -1602,7 +1602,7 @@ td.cell.busy.live,.tlseg.live{box-shadow:0 0 12px color-mix(in srgb, var(--biolu
 .drop{
   display:block;position:relative;
   /* CG, 26 Oct: the place files go has to be obvious at a glance -- the
-     app's own colour, a heavy dashed edge, room to aim at. */
+     app's own color, a heavy dashed edge, room to aim at. */
   border:2px dashed color-mix(in srgb, var(--biolum) 65%, var(--line));
   border-radius:12px;padding:26px 18px;text-align:center;cursor:pointer;
   background:
@@ -1633,7 +1633,7 @@ td.cell.busy.live,.tlseg.live{box-shadow:0 0 12px color-mix(in srgb, var(--biolu
 .drop.compact .drop-sub{margin:0 0 0 auto}
 
 /* 7 · What just arrived. A row that appeared because of something you did a
-      second ago gets one pass of the identity colour and then is an ordinary
+      second ago gets one pass of the identity color and then is an ordinary
       row forever. Background only -- a transform on a <tr> takes the row out
       of the table's own geometry, which is the bug styles.test.ts exists to
       catch. */
@@ -1944,3 +1944,33 @@ tr.dim td{opacity:.55}
 }
 .loop-pills span.past{border-color:color-mix(in srgb, var(--biolum) 45%, var(--line));color:var(--txt-2)}
 .loop-pills span.now{background:var(--biolum);border-color:var(--biolum);color:var(--bg);font-weight:600}
+
+/* Shelf colors and families (CG, 19 Dec 2026). A color is a swatch chip
+   picked from the shop's one list; a family is a row that opens into its
+   sizes. Additive only. */
+.cchips{display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center}
+.cchip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);border-radius:999px;
+  padding:1px 8px 1px 3px;font:inherit;font-size:11px;line-height:18px;color:var(--txt);background:var(--panel);cursor:pointer}
+.cchip:disabled{cursor:default}
+.cchip i{width:12px;height:12px;border-radius:50%;display:inline-block;flex:none;border:1px solid color-mix(in srgb, var(--txt) 25%, transparent)}
+.cchip.zero{opacity:.5}
+.cchip.none{border-style:dashed;color:var(--warn)}
+.cchip.none i{background:repeating-linear-gradient(45deg,var(--txt-3) 0 2px,transparent 2px 4px)}
+.cchip[aria-pressed="true"]{border-color:var(--biolum);box-shadow:inset 0 0 0 1px var(--biolum)}
+.cchip.add{border-style:dashed;color:var(--txt-2);padding-left:8px}
+.cdots{display:inline-flex;gap:3px;vertical-align:middle}
+.cdots i{width:8px;height:8px;border-radius:50%;display:inline-block}
+tr.famrow{background:var(--panel-2);cursor:pointer}
+tr.famrow:hover{background:var(--panel-3)}
+tr.famrow td:first-child{font-weight:600}
+tr.famrow .car{display:inline-block;width:14px;color:var(--txt-3);transition:transform .15s}
+tr.famrow.open .car{transform:rotate(90deg)}
+tr.inrow > td:first-child{padding-left:30px}
+tr.shelfsec td{border:0;padding:14px 0 4px;font-family:var(--mono);font-size:11px;color:var(--txt-3)}
+tr.shelfsec b{font-family:inherit;color:var(--txt-2);font-size:12px}
+.famsug{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border:1px solid color-mix(in srgb, var(--biolum) 40%, transparent);
+  background:color-mix(in srgb, var(--biolum) 8%, transparent);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:13px}
+.famsug b{color:var(--biolum)}
+.cnew{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.cnew input[type=color]{width:36px;height:28px;padding:1px;border-radius:6px}
+@media (prefers-reduced-motion: reduce){tr.famrow .car{transition:none}}

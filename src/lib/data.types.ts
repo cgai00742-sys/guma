@@ -1442,9 +1442,12 @@ export interface BatchRow {
   unit_cost: number
   made_on: string
   note: string | null
-  /** Colour or version, so pieces that differ can be told apart and a sale
-   *  can pick which left (0054). Null: nothing said. */
+  /** Legacy free-text color or version (0054). Migration 0057 turned every
+   *  one into a color; kept so nothing typed is ever lost. */
   label?: string | null
+  /** The color of every piece in this batch, from the shop's list (0057).
+   *  Null: not said yet. */
+  color_id?: string | null
   units_sold: number
   units_left: number
   /** Held for someone, not free to sell (0046). Not in units_left. */
@@ -1476,8 +1479,10 @@ export interface BatchInput {
   unitCost: number
   madeOn: string
   note?: string | null
-  /** Colour or version (0054). Left out on an edit: kept as it is. */
+  /** Legacy color or version text (0054). Left out on an edit: kept. */
   label?: string | null
+  /** The pieces' color (0057). Left out on an edit: kept as it is. */
+  colorId?: string | null
 }
 
 /** A thing the shop makes more than once, with every batch of it. */
@@ -1488,6 +1493,10 @@ export interface ProductRow {
   design_cost: number | null
   design_hours: number | null
   archived: number
+  /** The family it sits in, e.g. Maui (0057). Null: not grouped yet. */
+  family_id?: string | null
+  /** Its scale, e.g. "1:465k" (0057). */
+  scale?: string | null
   /** The cover picture -- the first of `photos` -- as a data: URL. */
   photo?: string | null
   /** Every picture, cover first (0042). */
@@ -1536,6 +1545,50 @@ export interface SaleRow {
 /** Rename a product, or change or clear its picture. */
 export interface ProductPatch {
   name?: string
+  /** Put it in a family, or null to take it out. Its series follows the family. */
+  familyId?: string | null
+  /** "1:465k"; blank clears it. */
+  scale?: string | null
+}
+
+/**
+ * One color in the shop's shared list (0057). Batches and Etsy choices point
+ * at it, so renaming it renames it everywhere.
+ */
+export interface ShopColor {
+  id: string
+  name: string
+  /** '#2f7fd6', or null before a swatch is picked. */
+  hex: string | null
+  /** Etsy's own color name it is filed under (Blue, Green, ...). */
+  etsy_color: string | null
+  sort: number
+  archived: number
+}
+
+export interface ColorInput {
+  name?: string
+  hex?: string | null
+  etsyColor?: string | null
+  archived?: boolean
+}
+
+/**
+ * Everything of one design you sell, e.g. Maui in every size and color
+ * (0057). Sits in a series; its products are the sizes or versions.
+ */
+export interface ProductFamily {
+  id: string
+  name: string
+  series_id: string | null
+  sort: number
+  archived: number
+}
+
+export interface FamilyInput {
+  name?: string
+  seriesId?: string | null
+  archived?: boolean
 }
 
 export interface SaleInput {
@@ -1709,6 +1762,10 @@ export type ItemPlace =
       productId: string | null
       name?: string
       madeOn: string
+      /** The pieces' color (0057). One call per color. */
+      colorId?: string | null
+      /** A new product goes into this family. */
+      familyId?: string | null
       /** A new product carries the design that went into it, once. */
       designCost?: number | null
       designHours?: number | null
@@ -2306,8 +2363,10 @@ export interface LineMember {
   id: string
   product_id: string
   product_name: string
-  /** Only the batches with this label count as this member's stock. */
+  /** Legacy: only the batches with this label count as its stock. */
   batch_label: string | null
+  /** Only the batches in this color count as its stock (0057). Wins over batch_label. */
+  color_id: string | null
   axis1_value: string
   axis2_value: string | null
   sku: string
@@ -2330,6 +2389,8 @@ export interface ProductLine {
   scale: string | null
   format: string | null
   series_id: string | null
+  /** The family the listing sells from, e.g. Maui (0057). */
+  family_id: string | null
   listing_title: string | null
   description_md: string | null
   tags: string[]
@@ -2361,6 +2422,7 @@ export interface ProductLinePatch {
   scale?: string | null
   format?: string | null
   series_id?: string | null
+  family_id?: string | null
   listing_title?: string | null
   description_md?: string | null
   tags?: string[]
@@ -2378,7 +2440,7 @@ export interface ProductLinePatch {
 }
 
 export const LINE_PATCH_FIELDS = [
-  'name', 'scale', 'format', 'series_id', 'listing_title', 'description_md', 'tags', 'when_made', 'etsy_taxonomy_id',
+  'name', 'scale', 'format', 'series_id', 'family_id', 'listing_title', 'description_md', 'tags', 'when_made', 'etsy_taxonomy_id',
   'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'axis1_name', 'axis2_name', 'axis1_property_id', 'axis2_property_id', 'photo_axis', 'archived',
 ] as const satisfies readonly (keyof ProductLinePatch)[]
 
@@ -2394,6 +2456,7 @@ export interface LineMemberInput {
   id?: string
   product_id: string
   batch_label?: string | null
+  color_id?: string | null
   axis1_value: string
   axis2_value?: string | null
   sku: string
@@ -2449,6 +2512,7 @@ export function lineFromRow(r: Record<string, any>, media: LineMediaRow[], membe
     scale: strOrNull(r.scale),
     format: strOrNull(r.format),
     series_id: strOrNull(r.series_id),
+    family_id: strOrNull(r.family_id),
     listing_title: strOrNull(r.listing_title),
     description_md: r.description_md ?? null,
     tags: parseJsonList<string>(r.tags).map(String),
@@ -2485,6 +2549,7 @@ export function memberFromRow(
     product_id: String(r.product_id),
     product_name: product.name,
     batch_label: strOrNull(r.batch_label),
+    color_id: strOrNull(r.color_id),
     axis1_value: String(r.axis1_value),
     axis2_value: strOrNull(r.axis2_value),
     sku: String(r.sku),

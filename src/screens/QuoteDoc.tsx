@@ -101,7 +101,7 @@ export function QuoteDocument({ row }: { row: any }) {
 
     // The quote is single ink on white and is NOT a screen of the app. guma.css
     // is a dark-surface design system: left linked, its `table{width:100%}`,
-    // `thead` fill and border colours bleed into the document and it stops
+    // `thead` fill and border colors bleed into the document and it stops
     // looking like the printable in the design package. Suspend it while this
     // route is mounted, and restore it on the way out.
     // `link.disabled = true` is not reliable here, so the element is detached

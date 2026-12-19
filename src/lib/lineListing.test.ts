@@ -20,14 +20,14 @@ import {
 
 function member(over: Partial<LineMember>): LineMember {
   return {
-    id: 'm', product_id: 'p', product_name: 'Maui', batch_label: null, axis1_value: 'Maui', axis2_value: 'Forest green',
+    id: 'm', product_id: 'p', product_name: 'Maui', batch_label: null, color_id: null, axis1_value: 'Maui', axis2_value: 'Forest green',
     sku: 'HI465-MAUI-GRN', photo_path: null, units_left: 1, price: 10, price_basis: null, has_magnets: false, uses_copernicus: false,
     weight_packed_g: null, package_l_mm: null, package_w_mm: null, package_h_mm: null, ...over,
   }
 }
 function line(members: LineMember[], over: Partial<ProductLine> = {}): ProductLine {
   return {
-    id: 'l1', name: 'Hawaiian Islands – hang + magnet, 1:465k', scale: '1:465k', format: 'hang + magnet', series_id: null,
+    id: 'l1', name: 'Hawaiian Islands – hang + magnet, 1:465k', scale: '1:465k', format: 'hang + magnet', series_id: null, family_id: null,
     listing_title: 'Hawaiian Islands relief magnet', description_md: '', tags: ['hawaii'], when_made: null, etsy_taxonomy_id: '1075',
     etsy_shipping_profile_id: '11', etsy_readiness_state_id: '22', etsy_return_policy_id: '33', etsy_listing_id: '4643681547',
     etsy_state: 'active', etsy_last_synced_at: null, etsy_inventory_seen: null, axis1_name: 'Island', axis2_name: 'Color', axis1_property_id: 513, axis2_property_id: 514, photo_axis: null,
@@ -99,7 +99,7 @@ describe('variations changed on Etsy', () => {
       { property_id: 200, property_name: 'Primary color', value_ids: [49928889192], values: ['Blue'] },
     ])
     expect(inventoryConflict(byHand, null, next)).toEqual([])
-    // Same colours as custom variations would be a different listing: refused.
+    // Same colors as custom variations would be a different listing: refused.
     expect(inventoryConflict(byHand, null, inventoryBody({ ...maui, axis1_property_id: 513 }, 22, byHand))).not.toEqual([])
   })
   it('ignores quantities (sales move them) but not prices, added or removed choices', () => {

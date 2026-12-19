@@ -780,7 +780,7 @@ export function flagsFor(f: ProjectFacts, now: Date = new Date(), money: (n: num
   return out
 }
 
-/** Worst tone present, for a single-colour summary on a card or a row. */
+/** Worst tone present, for a single-color summary on a card or a row. */
 export function worstTone(flags: Flag[]): 'crit' | 'warn' | 'info' | null {
   if (flags.some((f) => f.tone === 'crit')) return 'crit'
   if (flags.some((f) => f.tone === 'warn')) return 'warn'

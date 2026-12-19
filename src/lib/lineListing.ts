@@ -366,7 +366,7 @@ export function lineListingFields(p: DraftPayload): Record<string, unknown> {
 }
 
 /**
- * A stable sku from the island and the two values: MAUI-GRE-465K. A colour
+ * A stable sku from the island and the two values: MAUI-GRE-465K. A color
  * gives the first three letters of its last word (Forest green → GRE); a
  * size gives its first figure, after any "1:" (1:465k → 465K).
  */

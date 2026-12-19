@@ -240,7 +240,7 @@ describe('product lines on Etsy (CG, 19 Dec 2026)', () => {
     }
   })
 
-  it('syncs: inventory by PUT, photos linked to colours, never a state; then notices an edit made on Etsy', async () => {
+  it('syncs: inventory by PUT, photos linked to colors, never a state; then notices an edit made on Etsy', async () => {
     const { k, id, calls, etsy, done } = await lineKit()
     try {
       const lineId = await mauiLine(k, id)
@@ -347,5 +347,45 @@ describe('product lines on Etsy (CG, 19 Dec 2026)', () => {
     } finally {
       done()
     }
+  })
+})
+
+describe('families and colors through the tools (CG, 19 Dec 2026)', () => {
+  it('groups a product, colors its pieces, and a line choice takes its stock from that color', async () => {
+    const k = await setup()
+    const shop = k.ctx.shop.id
+    const sid = await k.local.createSeries(shop, { name: 'BathyTopo' })
+    const pid = await k.local.saveProduct(shop, { name: 'Maui – Hang + magnet · 1:465k' })
+    const bid = await k.local.saveBatch(shop, { productId: pid, unitsMade: 3, unitCost: 2.07, madeOn: '2026-10-27' })
+
+    const g = await k.call('guma_product_family', { product_id: pid, family: 'Maui', series_id: sid, scale: '1-465K' })
+    expect(g).toMatchObject({ family: 'Maui', scale: '1:465k' })
+    // Same family by any case: no second Maui.
+    await k.call('guma_product_family', { product_id: pid, family: 'maui' })
+    expect(await k.local.listFamilies(shop)).toHaveLength(1)
+
+    const r = await k.call('guma_set_piece_color', { batch_id: bid, units: 1, color: 'Forest green' })
+    expect(r).toMatchObject({ color: 'Forest green', color_added_to_list: true })
+    await k.call('guma_set_piece_color', { batch_id: bid, units: 2, color: 'Ocean blue' })
+
+    const shelf = await k.call('guma_shelf_families')
+    expect(shelf.families).toHaveLength(1)
+    expect(shelf.families[0]).toMatchObject({ name: 'Maui', series: 'BathyTopo' })
+    expect(shelf.families[0].sizes[0]).toMatchObject({ shown_as: 'Hang + magnet · 1:465k', scale: '1:465k' })
+    expect(shelf.families[0].sizes[0].left_by_color).toEqual([
+      { color: 'Forest green', left: 1, made: 1 },
+      { color: 'Ocean blue', left: 2, made: 2 },
+    ])
+    expect(shelf.colors.map((c: any) => [c.name, c.etsy_color])).toEqual([['Forest green', 'Green'], ['Ocean blue', 'Blue']])
+    expect(shelf.not_in_a_family).toEqual([])
+
+    const line = await k.call('guma_line_upsert', { name: 'Maui – hang + magnet', axis2_name: '' })
+    await k.call('guma_line_add_member', { line_id: line.id, product_id: pid, color: 'ocean blue', axis1_value: 'Ocean blue' })
+    await expect(k.call('guma_line_add_member', { line_id: line.id, product_id: pid, color: 'Teal', axis1_value: 'Teal' })).rejects.toThrow(/not in the color list/)
+    const view = await k.call('guma_line_get', { line_id: line.id })
+    expect(view.members.map((m: any) => [m.axis1_value, m.units_left])).toEqual([['Ocean blue', 2]])
+
+    const list = await k.call('guma_products_list')
+    expect(list[0]).toMatchObject({ family: 'Maui', scale: '1:465k' })
   })
 })

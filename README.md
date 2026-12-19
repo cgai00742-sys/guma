@@ -226,7 +226,7 @@ Shelf product, optionally narrowed to one Shelf batch label, with its own
 sku and linked photo. Price and stock stay on the product, so
 `guma_etsy_line_sync` sends one offering per member (quantity = Shelf stock,
 a member at 0 is disabled, not dropped). A variation can be Etsy's own
-Primary color (property 200, shown in Etsy's colour filter) or a custom one
+Primary color (property 200, shown in Etsy's color filter) or a custom one
 (513/514). The sync reads the listing's inventory first and refuses if its
 variations were edited on Etsy since the last sync (hand-made variations
 that are the line's own choices are adopted); `force_inventory: true`

@@ -105,6 +105,8 @@ import {
   updateJobPhase,
   updateProjectFields,
   listShelf,
+  listColors,
+  listFamilies,
   type ProductRow,
   type PaymentInput,
   type PaymentKind,
@@ -181,7 +183,8 @@ import { sameSliceFile, uniqueLabel, type PrintRunRow, type SliceImportRow, type
 import { splitJobCost } from '../lib/selling'
 import { fileExtras, type FileExtras } from '../lib/fileExtras'
 import { gramsUsed, plateObjects, assemblyStatus, madeFromPrint, objectsOf, type ObjectResult, type PlateObject } from '../lib/madeItems'
-import type { MadeItemRow, AssemblyRow } from '../lib/data.types'
+import type { MadeItemRow, AssemblyRow, ProductFamily, ShopColor } from '../lib/data.types'
+import ColorPick, { ColorChip } from '../components/ColorPick'
 import { plateRemoval, strandedReport } from '../lib/plateRemoval'
 import { baseName, choiceFrom, choiceValue, guessSort, nameFromFile, partSizes, perCopyOf, toAssign, type BatchPart, type SortChoice, type SortGuess } from '../lib/sortParts'
 import { materialCheck, trimHolds } from '../lib/scheduleCheck'
@@ -2435,6 +2438,75 @@ function objectsOfRead(read: SliceFile, sorts: SortGuess[], parts: PartRow[]): P
 }
 
 /**
+ * How many of the picked pieces are each color, before they go on the Shelf
+ * (CG, 19 Dec 2026). Tap a color to add it; the first takes every piece, so
+ * one color is one tap. What no color claims goes on with no color said.
+ */
+function ShelfColorSplit({
+  shopId,
+  colors,
+  total,
+  split,
+  onSplit,
+  onColorsChanged,
+}: {
+  shopId: string
+  colors: ShopColor[]
+  total: number
+  split: [string, string][]
+  onSplit: (next: [string, string][]) => void
+  onColorsChanged: () => void | Promise<void>
+}) {
+  const claimed = split.reduce((a, [, n]) => a + Math.max(0, Math.floor(Number(n) || 0)), 0)
+  const rest = total - claimed
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div className="lbl">Their color</div>
+      <ColorPick
+        shopId={shopId}
+        colors={colors.filter((c) => !split.some(([id]) => id === c.id))}
+        value={null}
+        onChanged={onColorsChanged}
+        onPick={(id) => {
+          if (!id) return
+          onSplit([...split, [id, String(split.length === 0 ? total : Math.max(0, rest))]])
+        }}
+      />
+      {split.length > 0 && (
+        <div style={{ display: 'grid', gap: 4, marginTop: 8 }}>
+          {split.map(([id, n], i) => {
+            const c = colors.find((x) => x.id === id)
+            return (
+              <div key={id} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+                <span style={{ minWidth: 120 }}>
+                  <ColorChip color={c ?? null} />
+                </span>
+                <input
+                  aria-label={`How many ${c?.name ?? ''}`}
+                  type="number"
+                  min="0"
+                  max={total}
+                  step="1"
+                  value={n}
+                  style={{ width: 64 }}
+                  onChange={(e) => onSplit(split.map((x, k) => (k === i ? [x[0], e.target.value] : x)))}
+                />
+                <button type="button" className="linkbtn" style={{ width: 'auto', margin: 0, fontSize: 11 }} onClick={() => onSplit(split.filter((_, k) => k !== i))}>
+                  remove
+                </button>
+              </div>
+            )
+          })}
+          <div className="hint" style={{ margin: 0, color: rest < 0 ? 'var(--red)' : undefined }}>
+            {rest < 0 ? `That is ${-rest} more than the ${total} picked.` : rest > 0 ? `${rest} with no color said yet.` : 'Every piece has a color.'}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * What this project has made, piece by piece, and where each piece went
  * (CG, 21 Oct: "upload the plate, sort the parts, and send them
  * individually to the made section. The project doesn't close or end.").
@@ -2465,6 +2537,12 @@ function MadeItems({
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
   const [dest, setDest] = useState('')
   const [newName, setNewName] = useState('')
+  /** The shop's colors and families (0057), and how many of the picked
+   *  pieces are each color: color id -> count typed. */
+  const [colors, setColors] = useState<ShopColor[]>([])
+  const [families, setFamilies] = useState<ProductFamily[]>([])
+  const [newFamily, setNewFamily] = useState('')
+  const [colorSplit, setColorSplit] = useState<[string, string][]>([])
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
   const [making, setMaking] = useState(false)
@@ -2480,14 +2558,18 @@ function MadeItems({
 
   const load = useCallback(async () => {
     try {
-      const [it, as, pr] = await Promise.all([
+      const [it, as, pr, col, fam] = await Promise.all([
         listMadeItems(ctx.shop.id, detail.jobId),
         listAssemblies(ctx.shop.id, detail.jobId),
         listShelf(ctx.shop.id).catch(() => [] as ProductRow[]),
+        listColors(ctx.shop.id).catch(() => [] as ShopColor[]),
+        listFamilies(ctx.shop.id).catch(() => [] as ProductFamily[]),
       ])
       setItems(it)
       setAssemblies(as)
       setProducts(pr.filter((p) => !p.archived))
+      setColors(col)
+      setFamilies(fam.filter((f) => !f.archived))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -2744,6 +2826,19 @@ function MadeItems({
                   />
                 </div>
               )}
+              {dest === 'shelf:new' && families.length > 0 && (
+                <div className="fld" style={{ margin: 0, minWidth: 140 }}>
+                  <label className="lbl" htmlFor="made-family">
+                    Family
+                  </label>
+                  <select id="made-family" value={newFamily} onChange={(e) => setNewFamily(e.target.value)}>
+                    <option value="">Not in a family</option>
+                    {families.map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <button
                 type="button"
                 className="btn sm primary"
@@ -2758,15 +2853,47 @@ function MadeItems({
                     )
                   const productId = dest === 'shelf:new' ? null : dest.slice(6)
                   const name = productId ? products.find((p) => p.id === productId)?.name : newName.trim() || chosen[0]?.label
-                  void act(
-                    () => placeItems(ctx.shop.id, detail.jobId, ids, { kind: 'shelf', productId, name, madeOn: todayISO(), ...(productId ? {} : design) }),
-                    `${ids.length} × ${name} on the shelf at ${money(chosenCost / ids.length)} each.`,
-                  )
+                  // One batch per color (CG, 19 Dec 2026): the pieces are
+                  // dealt out in the order picked; what no color claims goes
+                  // on with no color said.
+                  const groups: { colorId: string | null; ids: string[] }[] = []
+                  let at = 0
+                  for (const [colorId, n] of colorSplit) {
+                    const k = Math.max(0, Math.floor(Number(n) || 0))
+                    if (k) groups.push({ colorId, ids: ids.slice(at, at + k) })
+                    at += k
+                  }
+                  if (at < ids.length) groups.push({ colorId: null, ids: ids.slice(at) })
+                  void act(async () => {
+                    let pid = productId
+                    for (const g of groups) {
+                      const out = await placeItems(ctx.shop.id, detail.jobId, g.ids, {
+                        kind: 'shelf',
+                        productId: pid,
+                        name,
+                        madeOn: todayISO(),
+                        colorId: g.colorId,
+                        ...(pid ? {} : { ...design, familyId: newFamily || null }),
+                      })
+                      pid = pid ?? out.productId ?? null
+                    }
+                    setColorSplit([])
+                  }, `${ids.length} × ${name} on the shelf at ${money(chosenCost / ids.length)} each.`)
                 }}
               >
                 Send
               </button>
             </div>
+            {dest.startsWith('shelf:') && (
+              <ShelfColorSplit
+                shopId={ctx.shop.id}
+                colors={colors}
+                total={chosen.length}
+                split={colorSplit}
+                onSplit={setColorSplit}
+                onColorsChanged={async () => setColors(await listColors(ctx.shop.id))}
+              />
+            )}
           </div>
         )}
 
@@ -5516,7 +5643,7 @@ function BuildSheet({
    * How many rows arrived from the last import, so the build sheet can say
    * which ones they are. Counted rather than keyed by id because the parts
    * are re-fetched after the import and the new ones sort last -- and a
-   * count is enough for one pass of colour that then goes away forever.
+   * count is enough for one pass of color that then goes away forever.
    */
   const [landed, setLanded] = useState(0)
   const markLanded = (n: number) => {

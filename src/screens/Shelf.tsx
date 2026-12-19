@@ -55,9 +55,16 @@ import {
   listClients,
   settleReservation,
   setSalePerson,
-  setBatchLabel,
-  splitBatch,
+  listColors,
+  listFamilies,
+  listSeries,
+  saveFamily,
+  deleteFamily,
+  recolorPieces,
 } from '../lib/data'
+import ColorPick, { ColorChip } from '../components/ColorPick'
+import { colorStock, scaleOrder, shortName, suggestFamilies } from '../lib/families'
+import type { ProductFamily, SeriesRow, ShopColor } from '../lib/data.types'
 import { makeMoney } from '../lib/pricing'
 import { productResult, summarize, type BatchStock, type ProductResult } from '../lib/selling'
 import { todayISO } from '../lib/dates'
@@ -70,7 +77,7 @@ import { SALE_KINDS, SALE_KIND_LABEL, type PersonInput, type SaleKind } from '..
 
 /** What the sell dialog hands back. */
 interface SellOut {
-  /** Which pieces left: the batch picked, by colour or version. */
+  /** Which pieces left: the batch picked, by color. */
   batchId: string
   kind: SaleKind
   channelId: string | null
@@ -81,19 +88,27 @@ interface SellOut {
   person: PersonInput | null
 }
 
-/** One choice in the sell dialog: a batch with pieces free, by colour. */
+/** One choice in the sell dialog: a batch with pieces free, by color. */
 interface PieceOption {
   batchId: string
+  color: Pick<ShopColor, 'name' | 'hex'> | null
+  /** Legacy version text, from before the color list. */
   label: string | null
   madeOn: string
   left: number
 }
 
 /** The pieces of a product that can still leave, one choice per batch. */
-function pieceOptions(product: ProductRow): PieceOption[] {
+function pieceOptions(product: ProductRow, colors: ShopColor[]): PieceOption[] {
   return product.batches
     .filter((b) => Number(b.units_left) > 0)
-    .map((b) => ({ batchId: b.id, label: b.label ?? null, madeOn: b.made_on, left: Number(b.units_left) }))
+    .map((b) => ({
+      batchId: b.id,
+      color: b.color_id ? colors.find((c) => c.id === b.color_id) ?? null : null,
+      label: b.label ?? null,
+      madeOn: b.made_on,
+      left: Number(b.units_left),
+    }))
 }
 
 /** The rows the pure module wants, out of the rows the database gives. */
@@ -132,6 +147,36 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
   const [flash, setFlash] = useFlash()
   /** Project titles, so each batch can say which project made it. */
   const [jobTitles, setJobTitles] = useState<Record<string, string>>({})
+  /** Projects with their series, for suggesting families. */
+  const [jobs, setJobs] = useState<{ jobId: string; title: string; seriesId: string | null }[]>([])
+  /** The shop's one color list, its families and its series (0057). */
+  const [colors, setColors] = useState<ShopColor[]>([])
+  const [families, setFamilies] = useState<ProductFamily[]>([])
+  const [series, setSeries] = useState<SeriesRow[]>([])
+  const colorById = useMemo(() => new Map(colors.map((c) => [c.id, c])), [colors])
+  /** Which families are open, kept between visits. One family on its own
+   *  starts open. */
+  const [openFams, setOpenFams] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('guma.shelf.open') ?? '[]') as string[])
+    } catch {
+      return new Set()
+    }
+  })
+  const toggleFam = (id: string) =>
+    setOpenFams((cur) => {
+      const next = new Set(cur)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      try {
+        localStorage.setItem('guma.shelf.open', JSON.stringify([...next]))
+      } catch {
+        // Remembering is a nicety.
+      }
+      return next
+    })
+  /** Suggestions put off with "Not now", by project, for this visit. */
+  const [notNow, setNotNow] = useState<Set<string>>(new Set())
   /** The batch or product being removed, waiting for a yes. */
   const [removing, setRemoving] = useState<string | null>(null)
 
@@ -142,20 +187,29 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
 
   const reload = useCallback(async () => {
     try {
-      const [p, c, s] = await Promise.all([
+      const [p, c, s, col, fam, ser] = await Promise.all([
         listShelf(ctx.shop.id),
         listChannels(ctx.shop.id),
         listSales(ctx.shop.id),
+        listColors(ctx.shop.id),
+        listFamilies(ctx.shop.id),
+        listSeries(ctx.shop.id),
       ])
       setProducts(p)
       setChannels(c)
       setSales(s)
+      setColors(col)
+      setFamilies(fam)
+      setSeries(ser)
       listClients(ctx.shop.id)
         .then((rows) => setPeople(rows.map((r) => ({ id: r.id, name: r.name, email: r.email, phone: r.phone, marketingOk: r.marketingOk }))))
         .catch(() => undefined)
       setError(null)
       listJobs(ctx.shop.id)
-        .then((js) => setJobTitles(Object.fromEntries(js.map((j) => [j.jobId, j.title]))))
+        .then((js) => {
+          setJobTitles(Object.fromEntries(js.map((j) => [j.jobId, j.title])))
+          setJobs(js.map((j) => ({ jobId: j.jobId, title: j.title, seriesId: j.facts.seriesId ?? null })))
+        })
         .catch(() => undefined)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -228,16 +282,71 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
   }, [products])
 
   const total = useMemo(() => summarize(results), [results])
+
+  /** A new color, or a renamed one, shows at once everywhere. */
+  const reloadColors = useCallback(async () => {
+    setColors(await listColors(ctx.shop.id))
+  }, [ctx.shop.id])
+
+  /**
+   * Series › family › sizes (CG, 19 Dec 2026). Series in name order, the
+   * families in each by name; what is in no family yet comes last, so
+   * nothing goes missing while it is being sorted out.
+   */
+  const grouped = useMemo(() => {
+    const live = families.filter((f) => !f.archived)
+    const byFamily = new Map<string, ProductResult[]>()
+    const loose: ProductResult[] = []
+    for (const r of results) {
+      const fid = products?.find((p) => p.id === r.productId)?.family_id ?? null
+      if (fid && live.some((f) => f.id === fid)) byFamily.set(fid, [...(byFamily.get(fid) ?? []), r])
+      else loose.push(r)
+    }
+    const sections: { seriesId: string | null; seriesName: string | null; families: { family: ProductFamily; results: ProductResult[] }[] }[] = []
+    for (const f of [...live].sort((a, b) => a.name.localeCompare(b.name))) {
+      const rs = byFamily.get(f.id)
+      if (!rs) continue
+      let sec = sections.find((x) => x.seriesId === (f.series_id ?? null))
+      if (!sec) {
+        sec = { seriesId: f.series_id ?? null, seriesName: series.find((x) => x.id === f.series_id)?.name ?? null, families: [] }
+        sections.push(sec)
+      }
+      sec.families.push({ family: f, results: rs })
+    }
+    sections.sort((a, b) => (a.seriesId === null ? 1 : b.seriesId === null ? -1 : (a.seriesName ?? '').localeCompare(b.seriesName ?? '')))
+    return { sections, loose }
+  }, [results, products, families, series])
+
+  /** The next family to suggest, from the project things were made in. */
+  const suggestion = useMemo(() => {
+    if (!products) return null
+    return suggestFamilies(products, jobs, series, families).find((x) => !notNow.has(x.jobId)) ?? null
+  }, [products, jobs, series, families, notNow])
+
+  async function acceptSuggestion() {
+    if (!suggestion) return
+    await editProduct(async () => {
+      const id = suggestion.familyId ?? (await saveFamily(ctx.shop.id, null, { name: suggestion.name, seriesId: suggestion.seriesId }))
+      for (const pid of suggestion.productIds) await updateProduct(ctx.shop.id, pid, { familyId: id })
+      setOpenFams((cur) => new Set([...cur, id]))
+    }, `${suggestion.productIds.length} grouped as ${suggestion.name}.`)
+  }
   /** Donated and held, said apart from sold (walking it through, 23 Nov:
    *  "3 sold" counted a donation). */
   const given = results.reduce((t, r) => t + r.unitsDonated, 0)
   const held = results.reduce((t, r) => t + r.unitsReserved, 0)
 
-  async function addProduct(name: string, units: number, unitCost: number, note: string) {
+  async function addProduct(name: string, units: number, unitCost: number, note: string, extra: NewProductExtra) {
     setBusy(true)
     setError(null)
     try {
       const productId = await saveProduct(ctx.shop.id, { name })
+      if (extra.familyId || extra.scale.trim()) {
+        await updateProduct(ctx.shop.id, productId, {
+          ...(extra.familyId ? { familyId: extra.familyId } : {}),
+          ...(extra.scale.trim() ? { scale: extra.scale } : {}),
+        })
+      }
       if (units > 0) {
         await saveBatch(ctx.shop.id, {
           productId,
@@ -245,8 +354,10 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
           unitCost,
           madeOn: todayISO(),
           note: note.trim() || null,
+          colorId: extra.colorId,
         })
       }
+      if (extra.familyId) setOpenFams((cur) => new Set([...cur, extra.familyId!]))
       await reload()
       setAdding(false)
       setOpenId(productId)
@@ -365,6 +476,229 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
     }
   }
 
+  /** One product's row, and its detail when open. Inside a family the name
+   *  drops the family's ("Maui – Hang + magnet" reads "Hang + magnet"). */
+  const productRows = (r: ProductResult, family: ProductFamily | null) => {
+    const product = products?.find((p) => p.id === r.productId)
+    const open = openId === r.productId
+    return (
+      <Fragment key={r.productId}>
+                    <tr
+                      // Done is green (CG, 27 Oct): every unit made has sold.
+                      className={`row click shelfrow ${family ? 'inrow' : ''} ${r.unitsMade > 0 && r.unitsLeft === 0 && r.unitsReserved === 0 ? 'done' : ''}`.trim()}
+                      onClick={() => setOpenId(open ? null : r.productId)}
+                    >
+                      <td>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          {product?.photo ? (
+                            <img
+                              src={product.photo}
+                              alt=""
+                              style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--line)' }}
+                            />
+                          ) : null}
+                          <span>
+                            <span>{family ? shortName(r.name, family.name) : r.name}</span>
+                            {product?.scale && !r.name.includes(product.scale) && (
+                              <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--txt-3)', marginLeft: 6 }}>{product.scale}</span>
+                            )}
+                            {product && product.batches.length > 0 && (
+                              <span className="cchips" style={{ display: 'flex', marginTop: 3 }}>
+                                {colorStock(product.batches, colors).map((c) => (
+                                  <ColorChip
+                                    key={c.colorId ?? 'none'}
+                                    color={c.colorId ? colorById.get(c.colorId) ?? null : null}
+                                    count={c.left}
+                                    title={c.colorId ? `${c.left} left of ${c.made} made` : 'Open it to say which color these are'}
+                                    onClick={() => setOpenId(r.productId)}
+                                  />
+                                ))}
+                              </span>
+                            )}
+                          </span>
+                          {(product?.photos?.length ?? 0) > 1 && (
+                            <span style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--txt-3)' }}>
+                              {product!.photos!.length} pictures
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td className="r">{r.unitsMade}</td>
+                      <td className="r">{r.unitsSold}</td>
+                      <td className="r">
+                        {r.unitsMade > 0 && r.unitsLeft === 0 && r.unitsReserved === 0 ? (
+                          <span className="done-tag">✓ sold out</span>
+                        ) : (
+                          <>
+                            {r.unitsLeft}
+                            {r.unitsReserved > 0 && (
+                              <span className="saletag reserved" style={{ marginLeft: 6, marginRight: 0 }}>{r.unitsReserved} held</span>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td className="r">{money(r.revenue)}</td>
+                      <td className="r">{r.fees > 0 ? `−${money(r.fees)}` : '—'}</td>
+                      <td className={`r ${r.shippingCharged - r.shippingCost < 0 ? 'neg' : ''}`}>
+                        {r.shippingCharged === 0 && r.shippingCost === 0
+                          ? '—'
+                          : money(r.shippingCharged - r.shippingCost)}
+                      </td>
+                      <td className={`r ${r.grossProfit < 0 ? 'neg' : 'pos'}`}>{money(r.grossProfit)}</td>
+                      <td className="r">{money(r.stockAtCost)}</td>
+                      <td>
+                        <Payback result={r} money={money} />
+                      </td>
+                    </tr>
+                    {open && product && (
+                      <tr>
+                        <td colSpan={10} style={{ background: 'var(--panel-2)' }}>
+                          <ProductEdit
+                            key={`${product.id}:${product.name}:${product.scale ?? ''}:${product.family_id ?? ''}`}
+                            product={product}
+                            busy={busy}
+                            families={families.filter((f) => !f.archived)}
+                            onFamily={(familyId, newName) =>
+                              void editProduct(async () => {
+                                const id = familyId ?? (newName ? await saveFamily(ctx.shop.id, null, { name: newName }) : null)
+                                await updateProduct(ctx.shop.id, product.id, { familyId: id })
+                              }, familyId || newName ? `Moved into ${newName ?? families.find((f) => f.id === familyId)?.name ?? 'the family'}.` : 'Taken out of its family.')
+                            }
+                            onScale={(scale) =>
+                              void editProduct(() => updateProduct(ctx.shop.id, product.id, { scale }), scale.trim() ? 'Scale saved.' : 'Scale cleared.')
+                            }
+                            onRename={(name) =>
+                              void editProduct(
+                                () => updateProduct(ctx.shop.id, product.id, { name }),
+                                `Renamed to ${name.trim()}.`,
+                              )
+                            }
+                            onAdd={(images) =>
+                              void editProduct(
+                                () => addProductPhotos(ctx.shop.id, product.id, images),
+                                images.length === 1 ? 'Picture added.' : `${images.length} pictures added.`,
+                              )
+                            }
+                            onRemove={(id) =>
+                              void editProduct(() => removeProductPhoto(ctx.shop.id, id), 'Picture removed.')
+                            }
+                            onCover={(id) =>
+                              void editProduct(() => coverProductPhoto(ctx.shop.id, id), 'Cover picture set.')
+                            }
+                            onError={setError}
+                          />
+                          <EtsyListing
+                            ctx={ctx}
+                            productId={product.id}
+                            unitCost={product.batches[0]?.unit_cost ?? null}
+                          />
+                          <Batches
+                            product={product}
+                            sales={sales}
+                            money={money}
+                            busy={busy}
+                            onSell={(batchId) => setSelling({ batchId, productId: product.id })}
+                            shopId={ctx.shop.id}
+                            colors={colors}
+                            onColorsChanged={reloadColors}
+                            onRecolor={(batchId, units, colorId) =>
+                              void editProduct(
+                                () => recolorPieces(ctx.shop.id, batchId, units, colorId).then(() => undefined),
+                                colorId ? `${units} marked ${colorById.get(colorId)?.name ?? 'in that color'}.` : 'Color taken off.',
+                              )
+                            }
+                            onUndo={undoSale}
+                            people={people}
+                            channels={channels.filter((c) => !c.archived)}
+                            onSettle={(saleId, how) =>
+                              void editProduct(
+                                () => settleReservation(ctx.shop.id, saleId, how),
+                                how.as === 'donation' ? 'Handed over as a donation.' : 'Reservation paid — sold.',
+                              )
+                            }
+                            onPerson={(saleId, person) =>
+                              void editProduct(
+                                () => setSalePerson(ctx.shop.id, saleId, person),
+                                person ? `Saved: ${person.name.trim()}.` : 'Name taken off.',
+                              )
+                            }
+                            jobTitles={jobTitles}
+                            removing={removing}
+                            onAskRemove={setRemoving}
+                            onRemoveBatch={(id) => void removeBatch(id)}
+                            onRemoveProduct={() => void removeProduct(product.id, product.name)}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+    )
+  }
+
+  /** A family's row with its sizes' totals, and its sizes when open. */
+  const familyRows = (family: ProductFamily, rs: ProductResult[]) => {
+    const open = openFams.has(family.id)
+    const t = summarize(rs)
+    const left = rs.reduce((a, r) => a + r.unitsLeft, 0)
+    const reserved = rs.reduce((a, r) => a + r.unitsReserved, 0)
+    const ship = t.shippingCharged - t.shippingCost
+    const inFamily = (products ?? []).filter((p) => p.family_id === family.id && !p.archived)
+    const dots = colorStock(inFamily.flatMap((p) => p.batches), colors).filter((c) => c.left > 0)
+    return (
+      <Fragment key={`fam:${family.id}`}>
+        <tr
+          className={`famrow ${open ? 'open' : ''}`.trim()}
+          onClick={() => toggleFam(family.id)}
+        >
+          <td>
+            <button
+              type="button"
+              className="linkbtn"
+              style={{ display: 'inline-flex', width: 'auto', margin: 0, gap: 6, alignItems: 'center', textDecoration: 'none', color: 'var(--txt)', fontSize: 14, fontWeight: 600 }}
+              aria-expanded={open}
+              onClick={(e) => { e.stopPropagation(); toggleFam(family.id) }}
+            >
+              <span className="car" aria-hidden>▸</span>
+              {family.name}
+            </button>
+            <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--txt-3)', fontWeight: 400, marginLeft: 8 }}>
+              {rs.length} {rs.length === 1 ? 'size' : 'sizes'}
+            </span>
+            {dots.length > 0 && (
+              <span className="cdots" style={{ marginLeft: 8 }} title={dots.map((d) => `${d.colorId ? colorById.get(d.colorId)?.name ?? '?' : 'no color yet'} ${d.left}`).join(' · ')}>
+                {dots.map((d) => (
+                  <i key={d.colorId ?? 'none'} style={{ background: d.colorId ? colorById.get(d.colorId)?.hex ?? 'var(--txt-3)' : 'var(--txt-3)' }} />
+                ))}
+              </span>
+            )}
+          </td>
+          <td className="r">{t.unitsMade}</td>
+          <td className="r">{t.unitsSold}</td>
+          <td className="r">
+            {t.unitsMade > 0 && left === 0 && reserved === 0 ? <span className="done-tag">✓ sold out</span> : left}
+            {reserved > 0 && <span className="saletag reserved" style={{ marginLeft: 6, marginRight: 0 }}>{reserved} held</span>}
+          </td>
+          <td className="r">{money(t.revenue)}</td>
+          <td className="r">{t.fees > 0 ? `−${money(t.fees)}` : '—'}</td>
+          <td className={`r ${ship < 0 ? 'neg' : ''}`}>{t.shippingCharged === 0 && t.shippingCost === 0 ? '—' : money(ship)}</td>
+          <td className={`r ${t.grossProfit < 0 ? 'neg' : 'pos'}`}>{money(t.grossProfit)}</td>
+          <td className="r">{money(t.stockAtCost)}</td>
+          <td>
+            <FamilyMenu
+              family={family}
+              series={series}
+              busy={busy}
+              onRename={(name) => void editProduct(() => saveFamily(ctx.shop.id, family.id, { name }).then(() => undefined), `Renamed to ${name.trim()}.`)}
+              onSeries={(seriesId) => void editProduct(() => saveFamily(ctx.shop.id, family.id, { seriesId }).then(() => undefined), 'Series changed.')}
+              onRemove={() => void editProduct(() => deleteFamily(ctx.shop.id, family.id), `${family.name} taken apart. Its sizes are still on the Shelf.`)}
+            />
+          </td>
+        </tr>
+        {open && [...rs].sort((a, b) => scaleOrder(products?.find((p) => p.id === a.productId)?.scale) - scaleOrder(products?.find((p) => p.id === b.productId)?.scale) || a.name.localeCompare(b.name)).map((r) => productRows(r, family))}
+      </Fragment>
+    )
+  }
+
   return (
     <div className="wrap" style={{ paddingTop: 20, paddingBottom: 32 }}>
       <div className="section-head">
@@ -390,9 +724,36 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
         </button>
       </div>
 
-      {adding && <NewProduct busy={busy} money={money} onAdd={addProduct} />}
+      {adding && (
+        <NewProduct
+          busy={busy}
+          money={money}
+          shopId={ctx.shop.id}
+          families={families.filter((f) => !f.archived)}
+          colors={colors}
+          onColorsChanged={reloadColors}
+          onAdd={addProduct}
+        />
+      )}
 
       <Flash message={flash} />
+
+      {suggestion && !adding && (
+        <div className="famsug">
+          <span>
+            <b>Suggested:</b> {suggestion.productIds.length} {suggestion.productIds.length === 1 ? 'thing' : 'things'} made in{' '}
+            {suggestion.jobTitle} {suggestion.productIds.length === 1 ? "isn't" : "aren't"} in a family yet. Group{' '}
+            {suggestion.productIds.length === 1 ? 'it' : 'them'} as <b>{suggestion.name}</b>
+            {suggestion.seriesId ? ` in ${series.find((x) => x.id === suggestion.seriesId)?.name ?? 'its series'}` : ''}?
+          </span>
+          <button type="button" className="btn sm primary" disabled={busy} onClick={() => void acceptSuggestion()}>
+            Group {suggestion.productIds.length === 1 ? 'it' : 'them'}
+          </button>
+          <button type="button" className="btn sm" onClick={() => setNotNow((cur) => new Set([...cur, suggestion.jobId]))}>
+            Not now
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="alert" style={{ marginBottom: 8 }}>
@@ -439,137 +800,26 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
               </tr>
             </thead>
             <tbody>
-              {results.map((r) => {
-                const product = products?.find((p) => p.id === r.productId)
-                const open = openId === r.productId
-                return (
-                  <Fragment key={r.productId}>
-                    <tr
-                      // Done is green (CG, 27 Oct): every unit made has sold.
-                      className={`row click shelfrow ${r.unitsMade > 0 && r.unitsLeft === 0 && r.unitsReserved === 0 ? 'done' : ''}`.trim()}
-                      onClick={() => setOpenId(open ? null : r.productId)}
-                    >
-                      <td>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                          {product?.photo ? (
-                            <img
-                              src={product.photo}
-                              alt=""
-                              style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--line)' }}
-                            />
-                          ) : null}
-                          {r.name}
-                          {(product?.photos?.length ?? 0) > 1 && (
-                            <span style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--txt-3)' }}>
-                              {product!.photos!.length} pictures
-                            </span>
-                          )}
-                        </span>
-                      </td>
-                      <td className="r">{r.unitsMade}</td>
-                      <td className="r">{r.unitsSold}</td>
-                      <td className="r">
-                        {r.unitsMade > 0 && r.unitsLeft === 0 && r.unitsReserved === 0 ? (
-                          <span className="done-tag">✓ sold out</span>
-                        ) : (
-                          <>
-                            {r.unitsLeft}
-                            {r.unitsReserved > 0 && (
-                              <span className="saletag reserved" style={{ marginLeft: 6, marginRight: 0 }}>{r.unitsReserved} held</span>
-                            )}
-                          </>
-                        )}
-                      </td>
-                      <td className="r">{money(r.revenue)}</td>
-                      <td className="r">{r.fees > 0 ? `−${money(r.fees)}` : '—'}</td>
-                      <td className={`r ${r.shippingCharged - r.shippingCost < 0 ? 'neg' : ''}`}>
-                        {r.shippingCharged === 0 && r.shippingCost === 0
-                          ? '—'
-                          : money(r.shippingCharged - r.shippingCost)}
-                      </td>
-                      <td className={`r ${r.grossProfit < 0 ? 'neg' : 'pos'}`}>{money(r.grossProfit)}</td>
-                      <td className="r">{money(r.stockAtCost)}</td>
-                      <td>
-                        <Payback result={r} money={money} />
-                      </td>
+              {grouped.sections.map((sec) => (
+                <Fragment key={sec.seriesId ?? 'none'}>
+                  {(grouped.sections.length > 1 || sec.seriesId) && (
+                    <tr className="shelfsec">
+                      <td colSpan={10}>{sec.seriesId ? <>Series <b>{sec.seriesName}</b></> : <b>Not in a series</b>}</td>
                     </tr>
-                    {open && product && (
-                      <tr>
-                        <td colSpan={10} style={{ background: 'var(--panel-2)' }}>
-                          <ProductEdit
-                            key={`${product.id}:${product.name}`}
-                            product={product}
-                            busy={busy}
-                            onRename={(name) =>
-                              void editProduct(
-                                () => updateProduct(ctx.shop.id, product.id, { name }),
-                                `Renamed to ${name.trim()}.`,
-                              )
-                            }
-                            onAdd={(images) =>
-                              void editProduct(
-                                () => addProductPhotos(ctx.shop.id, product.id, images),
-                                images.length === 1 ? 'Picture added.' : `${images.length} pictures added.`,
-                              )
-                            }
-                            onRemove={(id) =>
-                              void editProduct(() => removeProductPhoto(ctx.shop.id, id), 'Picture removed.')
-                            }
-                            onCover={(id) =>
-                              void editProduct(() => coverProductPhoto(ctx.shop.id, id), 'Cover picture set.')
-                            }
-                            onError={setError}
-                          />
-                          <EtsyListing
-                            ctx={ctx}
-                            productId={product.id}
-                            unitCost={product.batches[0]?.unit_cost ?? null}
-                          />
-                          <Batches
-                            product={product}
-                            sales={sales}
-                            money={money}
-                            busy={busy}
-                            onSell={(batchId) => setSelling({ batchId, productId: product.id })}
-                            onLabel={(batchId, label) =>
-                              void editProduct(
-                                () => setBatchLabel(ctx.shop.id, batchId, label),
-                                label?.trim() ? `Marked ${label.trim()}.` : 'Colour taken off.',
-                              )
-                            }
-                            onSplit={(batchId, units, label, rest) =>
-                              void editProduct(
-                                () => splitBatch(ctx.shop.id, batchId, units, label, rest).then(() => undefined),
-                                `${units} split off as ${label.trim()}.`,
-                              )
-                            }
-                            onUndo={undoSale}
-                            people={people}
-                            channels={channels.filter((c) => !c.archived)}
-                            onSettle={(saleId, how) =>
-                              void editProduct(
-                                () => settleReservation(ctx.shop.id, saleId, how),
-                                how.as === 'donation' ? 'Handed over as a donation.' : 'Reservation paid — sold.',
-                              )
-                            }
-                            onPerson={(saleId, person) =>
-                              void editProduct(
-                                () => setSalePerson(ctx.shop.id, saleId, person),
-                                person ? `Saved: ${person.name.trim()}.` : 'Name taken off.',
-                              )
-                            }
-                            jobTitles={jobTitles}
-                            removing={removing}
-                            onAskRemove={setRemoving}
-                            onRemoveBatch={(id) => void removeBatch(id)}
-                            onRemoveProduct={() => void removeProduct(product.id, product.name)}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                )
-              })}
+                  )}
+                  {sec.families.map(({ family, results: rs }) => familyRows(family, rs))}
+                </Fragment>
+              ))}
+              {grouped.loose.length > 0 && (
+                <>
+                  {(grouped.sections.length > 0) && (
+                    <tr className="shelfsec">
+                      <td colSpan={10}><b>Not in a family yet</b> · open one to put it in a family</td>
+                    </tr>
+                  )}
+                  {grouped.loose.map((r) => productRows(r, null))}
+                </>
+              )}
             </tbody>
           </table>
         </div>
@@ -588,7 +838,7 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
         <SellDialog
           key={selling.productId}
           name={sellingProduct.name}
-          options={pieceOptions(sellingProduct)}
+          options={pieceOptions(sellingProduct, colors)}
           start={selling.batchId}
           channels={channels.filter((c) => !c.archived)}
           money={money}
@@ -634,8 +884,10 @@ function Batches({
   money,
   busy,
   onSell,
-  onLabel = () => undefined,
-  onSplit = () => undefined,
+  shopId = '',
+  colors = [],
+  onColorsChanged = () => undefined,
+  onRecolor = () => undefined,
   onUndo,
   people = [],
   channels = [],
@@ -652,11 +904,12 @@ function Batches({
   money: (n: number) => string
   busy: boolean
   onSell: (batchId: string, left: number) => void
-  /** Name a batch's colour or version, or clear it (null). */
-  onLabel?: (batchId: string, label: string | null) => void
-  /** Move `units` free pieces into their own batch called `label`;
-   *  `rest` names what stays. */
-  onSplit?: (batchId: string, units: number, label: string, rest: string | null) => void
+  shopId?: string
+  /** The shop's color list (0057). */
+  colors?: ShopColor[]
+  onColorsChanged?: () => void | Promise<void>
+  /** Give `units` free pieces of a batch this color (null: not said). */
+  onRecolor?: (batchId: string, units: number, colorId: string | null) => void
   onUndo: (saleId: string) => void
   people?: KnownPerson[]
   channels?: ChannelRow[]
@@ -697,12 +950,13 @@ function Batches({
     <div style={{ padding: '10px 2px' }}>
       {product.batches.map((b) => {
         const mine = sales.filter((s) => s.batch_id === b.id)
-        const canSplit = Number(b.units_left) >= 1 && Number(b.units_made) >= 2
+        const color = b.color_id ? colors.find((c) => c.id === b.color_id) ?? null : null
         return (
           <div key={b.id} style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+              <ColorChip color={color} title={color ? color.name : 'Color not said yet'} />
               {b.label && (
-                <span className="tag" style={{ fontSize: 11 }} title="Colour or version">
+                <span className="tag" style={{ fontSize: 11 }} title="Version, from before the color list">
                   {b.label}
                 </span>
               )}
@@ -761,13 +1015,17 @@ function Batches({
             {b.note && (
               <div style={{ fontSize: 11, color: 'var(--txt-3)', marginTop: 2 }}>{b.note}</div>
             )}
-            <PieceLabel
-              batch={b}
-              busy={busy}
-              canSplit={canSplit}
-              onLabel={(label) => onLabel(b.id, label)}
-              onSplit={(units, label, rest) => onSplit(b.id, units, label, rest)}
-            />
+            {Number(b.units_left) > 0 && (
+              <BatchColor
+                key={`${b.id}:${b.color_id ?? ''}:${b.units_left}`}
+                shopId={shopId}
+                batch={b}
+                colors={colors}
+                busy={busy}
+                onColorsChanged={onColorsChanged}
+                onRecolor={(units, colorId) => onRecolor(b.id, units, colorId)}
+              />
+            )}
             {mine.length > 0 && (
               <div className="guide" style={{ marginTop: 6 }}>
                 <div className="guide-g">
@@ -835,6 +1093,9 @@ async function shrinkPhoto(file: File, max = 480): Promise<string> {
 function ProductEdit({
   product,
   busy,
+  families = [],
+  onFamily = () => undefined,
+  onScale = () => undefined,
   onRename,
   onAdd,
   onRemove,
@@ -843,6 +1104,11 @@ function ProductEdit({
 }: {
   product: ProductRow
   busy: boolean
+  /** Families it can go in (0057). */
+  families?: ProductFamily[]
+  /** Into a family (its id), a new one (its name), or out (both null). */
+  onFamily?: (familyId: string | null, newName: string | null) => void
+  onScale?: (scale: string) => void
   onRename: (name: string) => void
   onAdd: (images: string[]) => void
   onRemove: (photoId: string) => void
@@ -851,6 +1117,8 @@ function ProductEdit({
 }) {
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState(product.name)
+  const [newFamily, setNewFamily] = useState<string | null>(null)
+  const [scale, setScale] = useState(product.scale ?? '')
   const [viewing, setViewing] = useState<number | null>(null)
   const photos: ProductPhoto[] = product.photos ?? []
   const inputId = `pe-photo-${product.id}`
@@ -888,6 +1156,53 @@ function ProductEdit({
             </button>
           </>
         )}
+      </div>
+      {/* Where it sits and what scale it is (CG, 19 Dec 2026). */}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10, fontSize: 12 }}>
+        <label htmlFor={`pf-${product.id}`} style={{ color: 'var(--txt-3)' }}>Family</label>
+        {newFamily === null ? (
+          <select
+            id={`pf-${product.id}`}
+            value={product.family_id ?? ''}
+            disabled={busy}
+            onChange={(e) => {
+              const v = e.target.value
+              if (v === '__new') setNewFamily('')
+              else onFamily(v || null, null)
+            }}
+          >
+            <option value="">Not in a family</option>
+            {families.map((f) => (
+              <option key={f.id} value={f.id}>{f.name}</option>
+            ))}
+            <option value="__new">New family…</option>
+          </select>
+        ) : (
+          <form
+            style={{ display: 'inline-flex', gap: 6 }}
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!newFamily.trim()) return
+              onFamily(null, newFamily.trim())
+              setNewFamily(null)
+            }}
+          >
+            <input id={`pf-${product.id}`} aria-label="New family name" placeholder="Maui" value={newFamily} autoFocus onChange={(e) => setNewFamily(e.target.value)} style={{ width: 140 }} />
+            <button type="submit" className="btn sm primary" disabled={busy || !newFamily.trim()}>Start it</button>
+            <button type="button" className="btn sm" onClick={() => setNewFamily(null)}>Cancel</button>
+          </form>
+        )}
+        <label htmlFor={`ps-${product.id}`} style={{ color: 'var(--txt-3)', marginLeft: 8 }}>Scale</label>
+        <input
+          id={`ps-${product.id}`}
+          value={scale}
+          placeholder="1:465k"
+          style={{ width: 90 }}
+          disabled={busy}
+          onChange={(e) => setScale(e.target.value)}
+          onBlur={() => scale.trim() !== (product.scale ?? '') && onScale(scale)}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
       </div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-start' }} aria-label="Pictures">
         {photos.map((ph, i) => (
@@ -986,15 +1301,32 @@ function ProductEdit({
 
 /** Something the shop already has on hand. No job behind it, and the screen
  *  says so rather than dressing a guess up as a measurement. */
+interface NewProductExtra {
+  familyId: string | null
+  colorId: string | null
+  scale: string
+}
+
 function NewProduct({
   busy,
   money,
+  shopId,
+  families,
+  colors,
+  onColorsChanged,
   onAdd,
 }: {
   busy: boolean
   money: (n: number) => string
-  onAdd: (name: string, units: number, unitCost: number, note: string) => void
+  shopId: string
+  families: ProductFamily[]
+  colors: ShopColor[]
+  onColorsChanged: () => void | Promise<void>
+  onAdd: (name: string, units: number, unitCost: number, note: string, extra: NewProductExtra) => void
 }) {
+  const [familyId, setFamilyId] = useState<string>('')
+  const [colorId, setColorId] = useState<string | null>(null)
+  const [scale, setScale] = useState('')
   const [name, setName] = useState('')
   const [units, setUnits] = useState('')
   const [cost, setCost] = useState('')
@@ -1020,6 +1352,27 @@ function NewProduct({
           <div className="hint">Your best figure. Nothing is checking it.</div>
         </div>
       </div>
+      <div className="grid3" style={{ marginTop: 8 }}>
+        <div className="fld">
+          <label className="lbl" htmlFor="sp-family">Family</label>
+          <select id="sp-family" value={familyId} onChange={(e) => setFamilyId(e.target.value)}>
+            <option value="">Not in a family</option>
+            {families.map((f) => (
+              <option key={f.id} value={f.id}>{f.name}</option>
+            ))}
+          </select>
+        </div>
+        <div className="fld">
+          <label className="lbl" htmlFor="sp-scale">Scale (optional)</label>
+          <input id="sp-scale" value={scale} placeholder="1:465k" onChange={(e) => setScale(e.target.value)} />
+        </div>
+      </div>
+      {n > 0 && (
+        <div className="fld" style={{ marginTop: 8 }}>
+          <span className="lbl">Their color</span>
+          <ColorPick shopId={shopId} colors={colors} value={colorId} allowNone onChanged={onColorsChanged} onPick={setColorId} />
+        </div>
+      )}
       <div className="fld" style={{ marginTop: 8 }}>
         <label className="lbl" htmlFor="sp-note">Note (optional)</label>
         <input id="sp-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Made last winter, before Guma" />
@@ -1046,7 +1399,7 @@ function NewProduct({
           type="button"
           className="btn primary"
           disabled={busy || !name.trim()}
-          onClick={() => onAdd(name, n, c, note)}
+          onClick={() => onAdd(name, n, c, note, { familyId: familyId || null, colorId, scale })}
         >
           {busy ? 'Saving…' : 'Add it'}
         </button>
@@ -1056,84 +1409,133 @@ function NewProduct({
 }
 
 /**
- * A batch's colour or version, and splitting off the pieces that differ
- * (CG, 17 Dec 2026: Maui's 3 are 2 blue and 1 green). Two small links under
- * the batch rather than a page: most batches never need either.
+ * A family's own settings, tucked behind one link on its row: its name, the
+ * series it sits in, and taking it apart (its sizes stay on the Shelf).
  */
-function PieceLabel({
-  batch,
+function FamilyMenu({
+  family,
+  series,
   busy,
-  canSplit,
-  onLabel,
-  onSplit,
+  onRename,
+  onSeries,
+  onRemove,
 }: {
-  batch: ProductRow['batches'][number]
+  family: ProductFamily
+  series: SeriesRow[]
   busy: boolean
-  canSplit: boolean
-  onLabel: (label: string | null) => void
-  onSplit: (units: number, label: string, rest: string | null) => void
+  onRename: (name: string) => void
+  onSeries: (seriesId: string | null) => void
+  onRemove: () => void
 }) {
-  const [mode, setMode] = useState<'label' | 'split' | null>(null)
-  const [label, setLabel] = useState(batch.label ?? '')
-  const [units, setUnits] = useState('1')
-  const [rest, setRest] = useState(batch.label ?? '')
-  const left = Number(batch.units_left)
-  const most = Math.min(left, Number(batch.units_made) - 1)
-  const n = Number(units) || 0
-
-  if (mode === null) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(family.name)
+  const [asking, setAsking] = useState(false)
+  if (!open) {
     return (
-      <div style={{ display: 'flex', gap: 12, marginTop: 2 }}>
-        <button type="button" className="linkbtn" style={{ width: 'auto', fontSize: 11 }} disabled={busy} onClick={() => setMode('label')}>
-          {batch.label ? 'change colour / version' : 'add colour / version'}
-        </button>
-        {canSplit && most >= 1 && (
-          <button type="button" className="linkbtn" style={{ width: 'auto', fontSize: 11 }} disabled={busy} onClick={() => { setLabel(''); setMode('split') }}>
-            split by colour / version
+      <button type="button" className="linkbtn" style={{ width: 'auto', margin: 0, fontSize: 11 }} onClick={(e) => { e.stopPropagation(); setOpen(true) }}>
+        edit family
+      </button>
+    )
+  }
+  return (
+    <div onClick={(e) => e.stopPropagation()} style={{ display: 'grid', gap: 6, fontSize: 12, minWidth: 220, cursor: 'default' }}>
+      <form
+        style={{ display: 'flex', gap: 6 }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (name.trim() && name.trim() !== family.name) onRename(name)
+          setOpen(false)
+        }}
+      >
+        <input aria-label="Family name" value={name} onChange={(e) => setName(e.target.value)} style={{ width: 130 }} />
+        <button type="submit" className="btn sm primary" disabled={busy || !name.trim()}>Save</button>
+      </form>
+      <select aria-label="Series" value={family.series_id ?? ''} disabled={busy} onChange={(e) => onSeries(e.target.value || null)}>
+        <option value="">Not in a series</option>
+        {series.filter((x) => !x.archivedAt || x.id === family.series_id).map((x) => (
+          <option key={x.id} value={x.id}>{x.name}</option>
+        ))}
+      </select>
+      <div style={{ display: 'flex', gap: 6 }}>
+        {asking ? (
+          <>
+            <button type="button" className="btn sm danger" disabled={busy} onClick={onRemove}>Take it apart</button>
+            <button type="button" className="btn sm" onClick={() => setAsking(false)}>Keep it</button>
+          </>
+        ) : (
+          <button type="button" className="linkbtn" style={{ width: 'auto', margin: 0, fontSize: 11 }} onClick={() => setAsking(true)}>
+            take the family apart
           </button>
         )}
+        <button type="button" className="btn sm" style={{ marginLeft: 'auto' }} onClick={() => setOpen(false)}>Close</button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Which color a batch's pieces are, changed in place (CG, 17 and 19 Dec
+ * 2026: Maui's 3 are 2 blue and 1 green). One link under the batch opens
+ * the color chips: pick how many of the pieces still here, then their color.
+ * All of an untouched batch just changes color; some of them move into a
+ * batch of their own, same cost and day, so nothing about the money moves.
+ */
+function BatchColor({
+  shopId,
+  batch,
+  colors,
+  busy,
+  onColorsChanged,
+  onRecolor,
+}: {
+  shopId: string
+  batch: ProductRow['batches'][number]
+  colors: ShopColor[]
+  busy: boolean
+  onColorsChanged: () => void | Promise<void>
+  onRecolor: (units: number, colorId: string | null) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const left = Number(batch.units_left)
+  const [units, setUnits] = useState(String(left))
+  const n = Math.floor(Number(units) || 0)
+  if (!open) {
+    return (
+      <div style={{ marginTop: 2 }}>
+        <button type="button" className="linkbtn" style={{ width: 'auto', margin: 0, fontSize: 11 }} disabled={busy} onClick={() => setOpen(true)}>
+          {batch.color_id ? 'change color' : 'set color'}
+        </button>
       </div>
     )
   }
-
-  if (mode === 'label') {
-    return (
-      <form
-        style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4, fontSize: 12 }}
-        onSubmit={(e) => {
-          e.preventDefault()
-          onLabel(label.trim() || null)
-          setMode(null)
-        }}
-      >
-        <label htmlFor={`pl-${batch.id}`}>Colour / version</label>
-        <input id={`pl-${batch.id}`} value={label} placeholder="Blue" maxLength={60} style={{ width: 140 }} onChange={(e) => setLabel(e.target.value)} />
-        <button type="submit" className="btn sm" disabled={busy}>Save</button>
-        <button type="button" className="btn sm" onClick={() => setMode(null)}>Cancel</button>
-      </form>
-    )
-  }
-
-  const ok = n >= 1 && n <= most && label.trim() !== ''
   return (
-    <form
-      style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 4, fontSize: 12 }}
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (!ok) return
-        onSplit(n, label, rest.trim() || null)
-        setMode(null)
-      }}
-    >
-      <label htmlFor={`sn-${batch.id}`}>Split off</label>
-      <input id={`sn-${batch.id}`} type="number" min="1" max={most} step="1" value={units} style={{ width: 56 }} onChange={(e) => setUnits(e.target.value)} />
-      <label htmlFor={`sl-${batch.id}`}>as</label>
-      <input id={`sl-${batch.id}`} value={label} placeholder="Green" maxLength={60} style={{ width: 120 }} onChange={(e) => setLabel(e.target.value)} />
-      <label htmlFor={`sr-${batch.id}`}>· the rest are</label>
-      <input id={`sr-${batch.id}`} value={rest} placeholder="Blue" maxLength={60} style={{ width: 120 }} onChange={(e) => setRest(e.target.value)} />
-      <button type="submit" className="btn sm" disabled={busy || !ok}>Split</button>
-      <button type="button" className="btn sm" onClick={() => setMode(null)}>Cancel</button>
-    </form>
+    <div style={{ marginTop: 6, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 8, background: 'var(--panel)' }}>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, marginBottom: 6 }}>
+        {left > 1 ? (
+          <>
+            <label htmlFor={`rc-${batch.id}`}>How many of the {left} here</label>
+            <input id={`rc-${batch.id}`} type="number" min="1" max={left} step="1" value={units} style={{ width: 56 }} onChange={(e) => setUnits(e.target.value)} />
+            <span>are</span>
+          </>
+        ) : (
+          <span>This piece is</span>
+        )}
+        <button type="button" className="btn sm" style={{ marginLeft: 'auto' }} onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+      <ColorPick
+        shopId={shopId}
+        colors={colors}
+        value={batch.color_id ?? null}
+        allowNone={!!batch.color_id}
+        onChanged={onColorsChanged}
+        onPick={(colorId) => {
+          if (busy || n < 1 || n > left) return
+          onRecolor(n, colorId)
+          setOpen(false)
+        }}
+      />
+      {(n < 1 || n > left) && <div className="hint" style={{ marginTop: 4 }}>Between 1 and {left}.</div>}
+    </div>
   )
 }
 
@@ -1150,7 +1552,7 @@ function SellDialog({
   onSell,
 }: {
   name: string
-  /** Every batch of this product with pieces free, by colour or version. */
+  /** Every batch of this product with pieces free, by color. */
   options: PieceOption[]
   /** The batch whose button opened the dialog. */
   start: string
@@ -1210,14 +1612,27 @@ function SellDialog({
           </button>
         ))}
       </div>
-      {/* Which piece (CG, 17 Dec 2026). Only when there is a choice. */}
+      {/* Which piece, by color (CG, 17 and 19 Dec 2026). Only when there is
+          a choice. Two batches of one color are told apart by their day. */}
       {options.length > 1 && (
-        <div className="kindpick" role="group" aria-label="Which piece" style={{ marginTop: 8 }}>
-          {options.map((o) => (
-            <button key={o.batchId} type="button" aria-pressed={batchId === o.batchId} onClick={() => setBatchId(o.batchId)}>
-              {o.label ?? `made ${o.madeOn}`} · {o.left}
-            </button>
-          ))}
+        <div className="cchips" role="group" aria-label="Which piece" style={{ display: 'flex', marginTop: 8, marginBottom: 6 }}>
+          {options.map((o) => {
+            const twin = options.some((x) => x.batchId !== o.batchId && (x.color?.name ?? null) === (o.color?.name ?? null) && x.label === o.label)
+            const said = o.color ? o.color.name : o.label ?? 'No color'
+            return (
+              <button
+                key={o.batchId}
+                type="button"
+                className={`cchip${o.color ? '' : ' none'}`}
+                aria-pressed={batchId === o.batchId}
+                onClick={() => setBatchId(o.batchId)}
+              >
+                <i style={o.color ? { background: o.color.hex ?? 'transparent' } : undefined} />
+                {said}
+                {twin ? `, made ${o.madeOn}` : ''} · {o.left} left
+              </button>
+            )
+          })}
         </div>
       )}
       <div className="grid3">

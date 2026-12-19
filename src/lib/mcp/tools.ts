@@ -58,6 +58,7 @@ import * as etsy from '../etsy/listings'
 import * as etsyLines from '../etsy/lines'
 import { inventoryBody, lineProblems, lineRequiredBlocks, photoLinkProblems, suggestSku } from '../lineListing'
 import { productMargin } from '../productPrice'
+import { colorStock, shortName } from '../families'
 import {
   DEFAULT_TEXTS,
   approvalHash,
@@ -869,12 +870,18 @@ export function catalogTools(): ToolDef[] {
       description:
         'The product catalog: every Shelf product (one row per thing a buyer can buy) with its listing fields, Shelf stock (units_left), price and Etsy state. Archived products are left out unless include_archived is true. Use guma_product_get for one product\'s media, required text blocks and what still stops it going to Etsy.',
       inputSchema: obj({ include_archived: bool('Default false.') }),
-      handler: async (a, ctx) =>
-        (await local.listProductListings(ctx.shop.id))
+      handler: async (a, ctx) => {
+        const [shelf, fams, cols] = await Promise.all([local.listShelf(ctx.shop.id), local.listFamilies(ctx.shop.id), local.listColors(ctx.shop.id)])
+        return (await local.listProductListings(ctx.shop.id))
           .filter((p) => a.include_archived || !p.archived)
-          .map((p) => ({
+          .map((p) => {
+            const row = shelf.find((x) => x.id === p.id)
+            return {
             product_id: p.id,
             name: p.name,
+            family: fams.find((f) => f.id === row?.family_id)?.name ?? null,
+            scale: row?.scale ?? null,
+            left_by_color: colorStock(row?.batches ?? [], cols).map((c) => ({ color: c.colorId ? cols.find((x) => x.id === c.colorId)?.name ?? null : null, left: c.left })),
             listing_title: p.listing_title,
             status: p.listing_status,
             price: p.price,
@@ -884,7 +891,102 @@ export function catalogTools(): ToolDef[] {
             photos: p.media.filter((m) => m.kind === 'photo').length,
             etsy_listing_id: p.etsy_listing_id,
             etsy_state: p.etsy_state,
+          }
+          })
+      },
+    },
+    {
+      name: 'guma_shelf_families',
+      description:
+        'The Shelf as the person sees it: Series › family (e.g. Maui) › each size or version with its scale and what is left in each color, then the things not in a family yet, and the shop\'s color list (name, swatch, Etsy color). Use it to answer "how many green Maui are left" and before grouping or coloring anything.',
+      inputSchema: obj({}),
+      handler: async (_a, ctx) => {
+        const [shelf, fams, cols, series] = await Promise.all([
+          local.listShelf(ctx.shop.id),
+          local.listFamilies(ctx.shop.id),
+          local.listColors(ctx.shop.id),
+          local.listSeries(ctx.shop.id),
+        ])
+        const live = shelf.filter((p) => !p.archived)
+        const view = (p: (typeof live)[number], family: string | null) => ({
+          product_id: p.id,
+          name: p.name,
+          shown_as: shortName(p.name, family),
+          scale: p.scale ?? null,
+          batches: p.batches.map((b) => ({ batch_id: b.id, color: cols.find((c) => c.id === b.color_id)?.name ?? null, made: Number(b.units_made), left: Number(b.units_left), made_on: b.made_on })),
+          left_by_color: colorStock(p.batches, cols).map((c) => ({ color: c.colorId ? cols.find((x) => x.id === c.colorId)?.name ?? null : null, left: c.left, made: c.made })),
+        })
+        return {
+          families: fams.filter((f) => !f.archived).map((f) => ({
+            family_id: f.id,
+            name: f.name,
+            series: series.find((x) => x.id === f.series_id)?.name ?? null,
+            sizes: live.filter((p) => p.family_id === f.id).map((p) => view(p, f.name)),
           })),
+          not_in_a_family: live.filter((p) => !p.family_id || !fams.some((f) => f.id === p.family_id && !f.archived)).map((p) => view(p, null)),
+          colors: cols.map((c) => ({ color_id: c.id, name: c.name, hex: c.hex, etsy_color: c.etsy_color, hidden: !!c.archived })),
+        }
+      },
+    },
+    {
+      name: 'guma_product_family',
+      description:
+        'Put a Shelf product in a family (e.g. Maui), starting the family when no family has that name yet (in series_id when given), and/or set its scale (written the one way, e.g. "1-465k" becomes "1:465k"). family "" takes it out of its family; the product stays on the Shelf. The product follows its family into the family\'s series.',
+      inputSchema: obj(
+        {
+          product_id: str('From guma_shelf_families or guma_products_list.'),
+          family: str('The family\'s name, e.g. Maui. Matched without regard to case. "" takes it out.'),
+          series_id: str('From guma_list_series: only used when the family is new.'),
+          scale: str('e.g. 1:465k. "" clears it.'),
+        },
+        ['product_id'],
+      ),
+      writes: true,
+      handler: async (a, ctx) => {
+        const shop = ctx.shop.id
+        const pid = String(a.product_id)
+        if ('family' in a) {
+          const want = String(a.family ?? '').trim()
+          if (!want) await local.updateProduct(shop, pid, { familyId: null })
+          else {
+            const found = (await local.listFamilies(shop)).find((f) => !f.archived && f.name.toLowerCase() === want.toLowerCase())
+            const id = found?.id ?? (await local.saveFamily(shop, null, { name: want, seriesId: a.series_id ? String(a.series_id) : null }))
+            await local.updateProduct(shop, pid, { familyId: id })
+          }
+        }
+        if ('scale' in a) await local.updateProduct(shop, pid, { scale: String(a.scale ?? '') })
+        const p = (await local.listShelf(shop)).find((x) => x.id === pid)
+        if (!p) throw new Error(`No product ${pid}.`)
+        const fam = (await local.listFamilies(shop)).find((f) => f.id === p.family_id)
+        return { product_id: p.id, name: p.name, family: fam?.name ?? null, scale: p.scale ?? null }
+      },
+    },
+    {
+      name: 'guma_set_piece_color',
+      description:
+        'Say what color pieces still on the Shelf are: units of one batch (from guma_shelf_families) become color, a name from the shop\'s color list, added to the list when new (its swatch and Etsy color are guessed from the name). All of an untouched batch changes color in place; fewer move into a batch of their own at the same cost and date, so no money figure changes. Sold, donated or held pieces never move.',
+      inputSchema: obj(
+        {
+          batch_id: str('From guma_shelf_families.'),
+          units: num('How many of the pieces still on the shelf.'),
+          color: str('e.g. Blue, Ocean blue. "" says the color is not known.'),
+        },
+        ['batch_id', 'units', 'color'],
+      ),
+      writes: true,
+      handler: async (a, ctx) => {
+        const shop = ctx.shop.id
+        const want = String(a.color ?? '').trim()
+        let colorId: string | null = null
+        let added = false
+        if (want) {
+          const found = (await local.listColors(shop)).find((c) => c.name.toLowerCase() === want.toLowerCase())
+          colorId = found?.id ?? (await local.saveColor(shop, null, { name: want }))
+          added = !found
+        }
+        const batchId = await local.recolorPieces(shop, String(a.batch_id), Number(a.units), colorId)
+        return { batch_id: batchId, color: want || null, color_added_to_list: added }
+      },
     },
     {
       name: 'guma_product_get',
@@ -1067,6 +1169,7 @@ const LINE_PROPS = {
   scale: str('e.g. 1:465k, when every choice shares one. With a Size variation, each member\'s Size value carries it.'),
   format: str('e.g. hang + magnet'),
   series_id: str('From guma_list_series.'),
+  family_id: str('From guma_shelf_families: the family this listing sells from, e.g. Maui.'),
   listing_title: str('Etsy title: up to 140 characters; %, :, & and + at most once each.'),
   description_md: str('The whole Etsy description. It must carry every required block of every member: see guma_line_get.'),
   tags: { type: 'array', items: { type: 'string' }, description: 'Up to 13, each up to 20 characters.' },
@@ -1076,7 +1179,7 @@ const LINE_PROPS = {
   etsy_return_policy_id: str('From guma_etsy_status.'),
   axis1_name: str('The first variation buyers pick. Default "Color".'),
   axis2_name: str('The second variation, or "" for none. Default "Size". Leave it out ("") while the island comes in one size: a one-option dropdown only adds a click.'),
-  axis1_property_id: num('The Etsy property of the first variation: 200 = Etsy\'s own Primary color (shows in Etsy\'s colour filter; values must be Etsy colour names such as Green, Blue), 52047899002 = Secondary color, 513 = custom (default).'),
+  axis1_property_id: num('The Etsy property of the first variation: 200 = Etsy\'s own Primary color (shows in Etsy\'s color filter; values must be Etsy color names such as Green, Blue), 52047899002 = Secondary color, 513 = custom (default).'),
   axis2_property_id: num('The Etsy property of the second variation: 514 = custom (default), or 200 / 52047899002 as above.'),
   photo_etsy_image_ids: {
     type: 'array',
@@ -1128,7 +1231,7 @@ export function lineTools(): ToolDef[] {
         if (a.from_product_id && a.line_id) problems.push('from_product_id is only for creating a line.')
         if (problems.length) throw new Error(`Nothing saved:\n- ${problems.join('\n- ')}`)
         const patch: Record<string, unknown> = {}
-        for (const k of ['name', 'scale', 'format', 'series_id', 'listing_title', 'description_md', 'etsy_taxonomy_id', 'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'axis1_name'])
+        for (const k of ['name', 'scale', 'format', 'series_id', 'family_id', 'listing_title', 'description_md', 'etsy_taxonomy_id', 'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'axis1_name'])
           if (k in a) patch[k] = a[k]
         if ('axis2_name' in a) patch.axis2_name = String(a.axis2_name ?? '').trim() || null
         for (const k of ['axis1_property_id', 'axis2_property_id']) if (k in a) patch[k] = Number(a[k])
@@ -1183,13 +1286,14 @@ export function lineTools(): ToolDef[] {
     {
       name: 'guma_line_add_member',
       description:
-        'Put a Shelf product in a line as one choice, e.g. Color "Forest green", Size "1:465k – 6.3 in". batch_label limits its stock to the Shelf batches with that label (e.g. "Green"), so colours that are only labels on one product need no split. sku is generated when left out (e.g. MAUI-GRE-465). photo_path links one of the line\'s photos to the choice. member_id changes an existing member instead.',
+        'Put a Shelf product in a line as one choice, e.g. Color "Forest green", Size "1:465k – 6.3 in". color (a name from the shop\'s color list, see guma_shelf_families) limits its stock to the Shelf pieces in that color, so one product in two colors is two choices with no split. sku is generated when left out (e.g. MAUI-GRE-465). photo_path links one of the line\'s photos to the choice. member_id changes an existing member instead.',
       inputSchema: obj(
         {
           line_id: str(''),
           member_id: str('To change a member rather than add one.'),
           product_id: str('From guma_products_list.'),
-          batch_label: str('Only batches with this Shelf label count as its stock. Leave out for the whole product.'),
+          color: str('Only the pieces in this color count as its stock, e.g. Blue. Leave out for the whole product.'),
+          batch_label: str('Older way to say the same: only batches with this typed label. Prefer color.'),
           axis1_value: str('e.g. Maui'),
           axis2_value: str('e.g. Forest green. Needed when the line has a second variation.'),
           sku: str('Stable and unique; generated from the line\'s scale and the values when left out.'),
@@ -1205,16 +1309,23 @@ export function lineTools(): ToolDef[] {
         const sku = a.sku ? String(a.sku) : suggestSku(prefix || 'GUMA', String(a.axis1_value), a.axis2_value ? String(a.axis2_value) : null)
         if (a.photo_path && !line.media.some((m) => m.kind === 'photo' && m.path === String(a.photo_path)))
           throw new Error(`${a.photo_path} is not one of the line's photos. Add it with guma_line_upsert first.`)
+        let colorId: string | null = null
+        if (a.color) {
+          const found = (await local.listColors(shop)).find((c) => c.name.toLowerCase() === String(a.color).trim().toLowerCase())
+          if (!found) throw new Error(`${a.color} is not in the color list. guma_shelf_families shows it; guma_set_piece_color adds one.`)
+          colorId = found.id
+        }
         const id = await local.saveLineMember(shop, line.id, {
           id: a.member_id ? String(a.member_id) : undefined,
           product_id: String(a.product_id),
           batch_label: a.batch_label ? String(a.batch_label) : null,
+          color_id: colorId,
           axis1_value: String(a.axis1_value),
           axis2_value: a.axis2_value ? String(a.axis2_value) : null,
           sku,
           photo_path: a.photo_path ? String(a.photo_path) : null,
         })
-        await local.logLineEvent(shop, line.id, { tool: 'guma_line_add_member', result: 'ok', detail: `${a.axis1_value}${a.axis2_value ? ` / ${a.axis2_value}` : ''} = product ${a.product_id}${a.batch_label ? ` (label ${a.batch_label})` : ''}, sku ${sku}` })
+        await local.logLineEvent(shop, line.id, { tool: 'guma_line_add_member', result: 'ok', detail: `${a.axis1_value}${a.axis2_value ? ` / ${a.axis2_value}` : ''} = product ${a.product_id}${a.color ? ` (color ${a.color})` : a.batch_label ? ` (label ${a.batch_label})` : ''}, sku ${sku}` })
         const view = await lineView(ctx, line.id)
         return { member_id: id, sku, photo_problems: photoLinkProblems(await local.loadProductLine(shop, line.id)), line: view }
       },

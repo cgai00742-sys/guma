@@ -38,7 +38,7 @@ export interface GuideGroup {
   /** Short chip: "Yours", "Your jobs", "Published". */
   tag: string
   /** True for the shop's own arithmetic/history, false for outside figures.
-   *  Drives the chip colour, nothing else. */
+   *  Drives the chip color, nothing else. */
   own?: boolean
   rows: GuideRow[]
   /** At most one short clause. Anything longer belongs in the docs. */

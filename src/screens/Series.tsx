@@ -35,6 +35,89 @@ import {
   seriesTotals,
 } from '../lib/series'
 import type { ProgramTotals } from '../lib/programs'
+import { listColors, listFamilies, listShelf } from '../lib/data'
+import type { ProductFamily, ProductRow, ShopColor } from '../lib/data.types'
+import { colorStock } from '../lib/families'
+
+/**
+ * What this series has on the Shelf, family by family (CG, 19 Dec 2026):
+ * the making lives on this page, the selling on the Shelf, and this is the
+ * one line between them. Each family opens on the Shelf already unfolded.
+ */
+function OnTheShelf({ shopId, seriesId }: { shopId: string; seriesId: string }) {
+  const [data, setData] = useState<{ fams: ProductFamily[]; shelf: ProductRow[]; colors: ShopColor[] } | null>(null)
+  useEffect(() => {
+    let live = true
+    Promise.all([listFamilies(shopId), listShelf(shopId), listColors(shopId)])
+      .then(([fams, shelf, colors]) => live && setData({ fams, shelf, colors }))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [shopId])
+  if (!data) return null
+  const fams = data.fams.filter((f) => !f.archived && f.series_id === seriesId)
+  if (!fams.length) return null
+  const remember = (id: string) => {
+    try {
+      const open = new Set(JSON.parse(localStorage.getItem('guma.shelf.open') ?? '[]') as string[])
+      open.add(id)
+      localStorage.setItem('guma.shelf.open', JSON.stringify([...open]))
+    } catch {
+      // Opening it unfolded is a nicety.
+    }
+  }
+  return (
+    <>
+      <div className="sechead" style={{ marginTop: 22 }}>
+        <h4>On the Shelf</h4>
+      </div>
+      <div className="sheetwrap" style={{ maxHeight: 'none' }}>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: '40%' }}>Family</th>
+              <th className="r">Sizes</th>
+              <th className="r">Left</th>
+              <th>By color</th>
+            </tr>
+          </thead>
+          <tbody>
+            {fams.map((f) => {
+              const mine = data.shelf.filter((p) => p.family_id === f.id && !p.archived)
+              const stock = colorStock(mine.flatMap((p) => p.batches), data.colors)
+              const left = stock.reduce((a, c) => a + c.left, 0)
+              return (
+                <tr key={f.id}>
+                  <td>
+                    <Link to="/shelf" className="pn" style={{ textDecoration: 'none' }} onClick={() => remember(f.id)}>
+                      {f.name}
+                    </Link>
+                  </td>
+                  <td className="r mono">{mine.length}</td>
+                  <td className="r mono">{left}</td>
+                  <td>
+                    <span className="cchips">
+                      {stock.filter((c) => c.left > 0).map((c) => {
+                        const col = c.colorId ? data.colors.find((x) => x.id === c.colorId) : null
+                        return (
+                          <span key={c.colorId ?? 'none'} className={`cchip${col ? '' : ' none'}`} style={{ cursor: 'default' }}>
+                            <i style={col ? { background: col.hex ?? 'transparent' } : undefined} />
+                            {col ? `${col.name} ${c.left}` : `${c.left} · color?`}
+                          </span>
+                        )
+                      })}
+                    </span>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
+}
 
 export default function Series({ ctx }: { ctx: ShopContext }) {
   const { seriesId } = useParams()
@@ -621,6 +704,8 @@ function OneSeries({
           Start the piece
         </button>
       </div>
+
+      <OnTheShelf shopId={ctx.shop.id} seriesId={series.id} />
 
       <div className="sechead" style={{ marginTop: 22 }}>
         <h4>Series inside {series.name}</h4>

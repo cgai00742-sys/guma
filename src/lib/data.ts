@@ -587,20 +587,34 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
   return (await backend()).saveBatch(shopId, next)
 }
 
-/** A colour or version on a Shelf batch (0054). */
-export async function setBatchLabel(shopId: string, batchId: string, label: string | null): Promise<void> {
-  return (await backend()).setBatchLabel(shopId, batchId, label)
+/* Families and the shared color list (0057). */
+export async function listColors(shopId: string): Promise<import('./data.types').ShopColor[]> {
+  return (await backend()).listColors(shopId)
 }
 
-/** Split pieces still on the shelf into their own colour or version. */
-export async function splitBatch(
-  shopId: string,
-  batchId: string,
-  units: number,
-  label: string,
-  restLabel?: string | null,
-): Promise<string> {
-  return (await backend()).splitBatch(shopId, batchId, units, label, restLabel)
+export async function saveColor(shopId: string, colorId: string | null, input: import('./data.types').ColorInput): Promise<string> {
+  return (await backend()).saveColor(shopId, colorId, input)
+}
+
+export async function setBatchColor(shopId: string, batchId: string, colorId: string | null): Promise<void> {
+  return (await backend()).setBatchColor(shopId, batchId, colorId)
+}
+
+/** Give some pieces still on the shelf another color; splits the batch when needed. */
+export async function recolorPieces(shopId: string, batchId: string, units: number, colorId: string | null): Promise<string> {
+  return (await backend()).recolorPieces(shopId, batchId, units, colorId)
+}
+
+export async function listFamilies(shopId: string): Promise<import('./data.types').ProductFamily[]> {
+  return (await backend()).listFamilies(shopId)
+}
+
+export async function saveFamily(shopId: string, familyId: string | null, input: import('./data.types').FamilyInput): Promise<string> {
+  return (await backend()).saveFamily(shopId, familyId, input)
+}
+
+export async function deleteFamily(shopId: string, familyId: string): Promise<void> {
+  return (await backend()).deleteFamily(shopId, familyId)
 }
 
 export async function settleReservation(shopId: string, saleId: string, how: SettleInput): Promise<void> {
@@ -843,7 +857,7 @@ export async function listMadeItems(shopId: string, jobId: string): Promise<impo
 export async function recordMadeItems(shopId: string, jobId: string, runId: string, items: import('./data.types').MadeItemInput[]): Promise<void> {
   return (await backend()).recordMadeItems(shopId, jobId, runId, items)
 }
-export async function placeItems(shopId: string, jobId: string, ids: string[], to: import('./data.types').ItemPlace): Promise<{ batchId?: string }> {
+export async function placeItems(shopId: string, jobId: string, ids: string[], to: import('./data.types').ItemPlace): Promise<{ batchId?: string; productId?: string }> {
   return (await backend()).placeItems(shopId, jobId, ids, to)
 }
 export async function listAssemblies(shopId: string, jobId: string): Promise<import('./data.types').AssemblyRow[]> {

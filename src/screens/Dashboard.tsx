@@ -417,7 +417,7 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
  * and in bold are not visibly appealing, they are too tight." They were
  * not spaced badly; they were not stacked at all.
  *
- * Each tile now stacks, breathes, and carries its own colour, so the four
+ * Each tile now stacks, breathes, and carries its own color, so the four
  * read as four different things at a glance rather than one grey row. The
  * hue belongs to the tile, not to the value's state: a warning goes on the
  * sentence underneath, where it can say what is wrong.

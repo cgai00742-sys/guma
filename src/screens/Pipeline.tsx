@@ -26,7 +26,7 @@
  *                           is under the shop's own minimum.
  *
  * Every one of those is computed by src/lib/gates.ts from a fact already
- * on the row. The card's left edge takes the worst lit slot's colour via
+ * on the row. The card's left edge takes the worst lit slot's color via
  * data-sev, exactly as the design intended, so the board reads by pattern
  * at column scale without anybody reading a word.
  *

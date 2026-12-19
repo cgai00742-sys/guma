@@ -30,6 +30,8 @@ import { decodeProgress, encodeProgress, type ProgressPoint } from './gcodeWalk'
 // validateRun/validateHours/runEventBody live in data.types.ts so both
 // backends share one definition and cannot drift on what a valid run is.
 import type { SeriesRow, SeriesInput, StockHoldRow, StockHoldInput } from './data.types'
+import type { ColorInput, FamilyInput, ProductFamily, ShopColor } from './data.types'
+import { cleanColorName, cleanEtsyColor, cleanHex, cleanScale, colorGuess } from './families'
 import { checkPhotoData, inboxFileSummary, parseJsonObject, type InboxPhotoKind, type InboxPictures, type InboxAddInput, type InboxDecision, type InboxFacts, type InboxRow, type InboxStatus } from './data.types'
 import { describeHolds, quoteBases, uniqueLabel, validateMadeItems, shelfNote, type SectionAssign, type SectionMoveResult, type MadeItemRow, type MadeItemInput, type AssemblyRow, type AssemblyInput, type ItemPlace, type MadeStatus, type ProductPatch } from './data.types'
 import { NeedsSetup, asClientKind, validateRun, validateHours, runEventBody, describeRunCorrection, validateRevision, CHANGE_CAUSE_LABEL, sameSliceFile, type ShopContext, type SetupPayload, type Shop, type RateCardRow, type PrinterRow, type PrinterInput, type Profile } from './data.types'
@@ -3189,13 +3191,13 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
   const [products, stock] = await Promise.all([
     supabase
       .from('products')
-      .select('id, name, design_job_id, design_cost, design_hours, archived')
+      .select('id, name, design_job_id, design_cost, design_hours, archived, family_id, scale')
       .eq('shop_id', shopId)
       .order('archived')
       .order('name'),
     supabase
       .from('batch_stock')
-      .select('*, batches!inner ( job_id, note, label, created_at )')
+      .select('*, batches!inner ( job_id, note, label, color_id, created_at )')
       .eq('shop_id', shopId)
       .order('made_on', { ascending: false }),
   ])
@@ -3216,7 +3218,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       .map((x) => ({ id: String(x.id), image: String(x.image), import_id: x.import_id ? String(x.import_id) : null }))
 
   const batches = (stock.data ?? []).map((b) => {
-    const parent = (b as { batches: { job_id: string | null; note: string | null; label?: string | null } }).batches
+    const parent = (b as { batches: { job_id: string | null; note: string | null; label?: string | null; color_id?: string | null } }).batches
     return {
       id: String(b.batch_id),
       product_id: String(b.product_id),
@@ -3226,6 +3228,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       made_on: String(b.made_on),
       note: parent?.note ?? null,
       label: parent?.label ?? null,
+      color_id: parent?.color_id ? String(parent.color_id) : null,
       units_sold: Number(b.units_sold),
       units_left: Number(b.units_left),
       revenue: Number(b.revenue),
@@ -3248,6 +3251,8 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
     design_cost: p.design_cost === null ? null : Number(p.design_cost),
     design_hours: p.design_hours === null ? null : Number(p.design_hours),
     archived: p.archived ? 1 : 0,
+    family_id: (p as { family_id?: string | null }).family_id ? String((p as { family_id?: string | null }).family_id) : null,
+    scale: (p as { scale?: string | null }).scale ?? null,
     photo: photos[0]?.image ?? null,
     photos,
     batches: batches.filter((b) => b.product_id === String(p.id)),
@@ -3296,6 +3301,7 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
     }
     const patch: Record<string, unknown> = { units_made: next.unitsMade, note: next.note ?? null }
     if (next.label !== undefined) patch.label = cleanLabel(next.label)
+    if (next.colorId !== undefined) patch.color_id = next.colorId
     const { error } = await supabase.from('batches').update(patch).eq('id', next.id).eq('shop_id', shopId)
     if (error) throw error
     return next.id
@@ -3312,6 +3318,7 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
       made_on: next.madeOn,
       note: next.note ?? null,
       label: cleanLabel(next.label),
+      color_id: next.colorId ?? null,
     })
     .select('id')
     .single()
@@ -3319,26 +3326,52 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
   return String(data.id)
 }
 
-/** Name a batch's colour or version, or clear it. As in data.local.ts. */
-export async function setBatchLabel(shopId: string, batchId: string, label: string | null): Promise<void> {
-  const { error } = await supabase.from('batches').update({ label: cleanLabel(label) }).eq('id', batchId).eq('shop_id', shopId)
+/* Colors and families (0057). Same rules as data.local.ts. */
+
+export async function listColors(shopId: string): Promise<ShopColor[]> {
+  const rows = must(await supabase.from('shop_colors').select('id, name, hex, etsy_color, sort, archived').eq('shop_id', shopId).order('archived').order('sort').order('name')) as any[]
+  return (rows ?? []).map((r) => ({ id: String(r.id), name: String(r.name), hex: r.hex ?? null, etsy_color: r.etsy_color ?? null, sort: Number(r.sort), archived: r.archived ? 1 : 0 }))
+}
+
+export async function saveColor(shopId: string, colorId: string | null, input: ColorInput): Promise<string> {
+  const name = input.name === undefined ? undefined : cleanColorName(input.name)
+  if (input.name !== undefined && !name) throw new Error('A color needs a name.')
+  if (name) {
+    const all = await listColors(shopId)
+    if (all.some((c) => c.id !== colorId && c.name.toLowerCase() === name.toLowerCase())) throw new Error(`${name} is already in the color list.`)
+  }
+  if (!colorId) {
+    if (!name) throw new Error('A color needs a name.')
+    const guess = colorGuess(name)
+    const all = await listColors(shopId)
+    const made = must(await supabase.from('shop_colors').insert({
+      shop_id: shopId,
+      name,
+      hex: input.hex !== undefined ? cleanHex(input.hex) : guess.hex,
+      etsy_color: input.etsyColor !== undefined ? cleanEtsyColor(input.etsyColor) : guess.etsyColor,
+      sort: all.reduce((m, c) => Math.max(m, c.sort), 0) + 1,
+    }).select('id').single()) as { id: string }
+    return String(made.id)
+  }
+  const row: Record<string, unknown> = {}
+  if (name) row.name = name
+  if (input.hex !== undefined) row.hex = cleanHex(input.hex)
+  if (input.etsyColor !== undefined) row.etsy_color = cleanEtsyColor(input.etsyColor)
+  if (input.archived !== undefined) row.archived = input.archived
+  if (Object.keys(row).length) must(await supabase.from('shop_colors').update(row).eq('id', colorId).eq('shop_id', shopId))
+  return colorId
+}
+
+export async function setBatchColor(shopId: string, batchId: string, colorId: string | null): Promise<void> {
+  const { error } = await supabase.from('batches').update({ color_id: colorId }).eq('id', batchId).eq('shop_id', shopId)
   if (error) throw error
 }
 
-/** Split pieces still on the shelf into a batch of their own colour or
- *  version. Same rules as data.local.ts. */
-export async function splitBatch(
-  shopId: string,
-  batchId: string,
-  units: number,
-  label: string,
-  restLabel?: string | null,
-): Promise<string> {
-  if (!cleanLabel(label)) throw new Error('Say the colour or version of the pieces being split off.')
-  if (!Number.isInteger(units) || units < 1) throw new Error('Split off at least one piece.')
+export async function recolorPieces(shopId: string, batchId: string, units: number, colorId: string | null): Promise<string> {
+  if (!Number.isInteger(units) || units < 1) throw new Error('Pick at least one piece.')
   const { data: b, error: bErr } = await supabase
     .from('batches')
-    .select('product_id, job_id, units_made, unit_cost, made_on, note')
+    .select('product_id, job_id, units_made, unit_cost, made_on, note, color_id')
     .eq('id', batchId)
     .eq('shop_id', shopId)
     .maybeSingle()
@@ -3347,8 +3380,12 @@ export async function splitBatch(
   const { data: st, error: sErr } = await supabase.from('batch_stock').select('units_left').eq('batch_id', batchId).single()
   if (sErr) throw sErr
   const left = Number(st.units_left)
-  if (units > left) throw new Error(`Only ${left} of these are still on the shelf, so only ${left} can be split off.`)
-  if (units >= Number(b.units_made)) throw new Error('That is the whole batch. Name its colour instead of splitting it.')
+  if (units > left) throw new Error(`Only ${left} of these ${left === 1 ? 'is' : 'are'} still on the shelf, so only ${left} can change color.`)
+  if ((b.color_id ?? null) === colorId) return batchId
+  if (units === Number(b.units_made)) {
+    await setBatchColor(shopId, batchId, colorId)
+    return batchId
+  }
   const { data: nb, error: iErr } = await supabase
     .from('batches')
     .insert({
@@ -3359,7 +3396,7 @@ export async function splitBatch(
       unit_cost: b.unit_cost,
       made_on: b.made_on,
       note: b.note,
-      label: cleanLabel(label),
+      color_id: colorId,
     })
     .select('id')
     .single()
@@ -3384,8 +3421,39 @@ export async function splitBatch(
     const { error: mErr } = await supabase.from('made_items').update({ batch_id: id }).in('id', ids)
     if (mErr) throw mErr
   }
-  if (restLabel !== undefined) await setBatchLabel(shopId, batchId, restLabel)
   return id
+}
+
+export async function listFamilies(shopId: string): Promise<ProductFamily[]> {
+  const rows = must(await supabase.from('product_families').select('id, name, series_id, sort, archived').eq('shop_id', shopId).order('archived').order('sort').order('name')) as any[]
+  return (rows ?? []).map((r) => ({ id: String(r.id), name: String(r.name), series_id: r.series_id ? String(r.series_id) : null, sort: Number(r.sort), archived: r.archived ? 1 : 0 }))
+}
+
+export async function saveFamily(shopId: string, familyId: string | null, input: FamilyInput): Promise<string> {
+  const name = input.name === undefined ? undefined : (input.name ?? '').replace(/\s+/g, ' ').trim()
+  if (input.name !== undefined && !name) throw new Error('A family needs a name.')
+  if (name) {
+    const all = await listFamilies(shopId)
+    if (all.some((f) => !f.archived && f.id !== familyId && f.name.toLowerCase() === name.toLowerCase())) throw new Error(`There is already a family called ${name}.`)
+  }
+  if (!familyId) {
+    if (!name) throw new Error('A family needs a name.')
+    const made = must(await supabase.from('product_families').insert({ shop_id: shopId, name, series_id: input.seriesId ?? null }).select('id').single()) as { id: string }
+    return String(made.id)
+  }
+  const row: Record<string, unknown> = {}
+  if (name) row.name = name
+  if (input.archived !== undefined) row.archived = input.archived
+  if (input.seriesId !== undefined) row.series_id = input.seriesId
+  if (Object.keys(row).length) must(await supabase.from('product_families').update(row).eq('id', familyId).eq('shop_id', shopId))
+  if (input.seriesId !== undefined) must(await supabase.from('products').update({ series_id: input.seriesId }).eq('family_id', familyId).eq('shop_id', shopId))
+  return familyId
+}
+
+export async function deleteFamily(shopId: string, familyId: string): Promise<void> {
+  must(await supabase.from('products').update({ family_id: null }).eq('family_id', familyId).eq('shop_id', shopId))
+  must(await supabase.from('product_lines').update({ family_id: null }).eq('family_id', familyId).eq('shop_id', shopId))
+  must(await supabase.from('product_families').delete().eq('id', familyId).eq('shop_id', shopId))
 }
 
 export async function listSales(shopId: string, batchId?: string): Promise<SaleRow[]> {
@@ -4269,7 +4337,7 @@ export async function recordMadeItems(shopId: string, jobId: string, runId: stri
   if (error) throw error
 }
 
-export async function placeItems(shopId: string, jobId: string, ids: string[], to: ItemPlace): Promise<{ batchId?: string }> {
+export async function placeItems(shopId: string, jobId: string, ids: string[], to: ItemPlace): Promise<{ batchId?: string; productId?: string }> {
   if (!ids.length) return {}
   const { data, error } = await supabase.from('made_items').select('*').eq('shop_id', shopId).in('id', ids)
   if (error) throw error
@@ -4309,6 +4377,7 @@ export async function placeItems(shopId: string, jobId: string, ids: string[], t
   const productId =
     to.productId ??
     (await saveProduct(shopId, { name: to.name ?? '', designJobId: jobId, designCost: to.designCost ?? null, designHours: to.designHours ?? null }))
+  if (!to.productId && to.familyId) await updateProduct(shopId, productId, { familyId: to.familyId })
   const total = rows.reduce((a, r) => a + Number(r.unit_cost), 0)
   const batchId = await saveBatch(shopId, {
     productId,
@@ -4317,10 +4386,11 @@ export async function placeItems(shopId: string, jobId: string, ids: string[], t
     unitCost: Math.round((total / rows.length) * 1e6) / 1e6,
     madeOn: to.madeOn,
     note: shelfNote(rows.map((r) => r.label)),
+    colorId: to.colorId ?? null,
   })
   await set({ status: 'shelved', batch_id: batchId, placed_at: now })
   await matchShelfPhotos(shopId).catch(() => undefined)
-  return { batchId }
+  return { batchId, productId }
 }
 
 const assemblyFromRow = (r: any): AssemblyRow => {
@@ -4463,6 +4533,15 @@ export async function updateProduct(shopId: string, productId: string, patch: Pr
     const name = patch.name.trim()
     if (!name) throw new Error('A product needs a name.')
     row.name = name
+  }
+  if (patch.scale !== undefined) row.scale = cleanScale(patch.scale)
+  if (patch.familyId !== undefined) {
+    row.family_id = patch.familyId
+    if (patch.familyId) {
+      const f = must(await supabase.from('product_families').select('series_id').eq('id', patch.familyId).eq('shop_id', shopId).maybeSingle()) as { series_id: string | null } | null
+      if (!f) throw new Error('That family no longer exists.')
+      row.series_id = f.series_id ?? null
+    }
   }
   if (!Object.keys(row).length) return
   const { error } = await supabase.from('products').update(row).eq('id', productId).eq('shop_id', shopId)
@@ -5142,8 +5221,15 @@ export async function searchEtsyTaxonomy(shopId: string, query: string, limit = 
  * Product lines: see data.local.ts for the reasons.
  * ------------------------------------------------------------------ */
 
-async function hostedMemberUnitsLeft(shopId: string, productId: string, label: string | null): Promise<number> {
+async function hostedMemberUnitsLeft(shopId: string, productId: string, label: string | null, colorId: string | null = null): Promise<number> {
   const rows = must(await supabase.from('batch_stock').select('batch_id, units_left').eq('shop_id', shopId).eq('product_id', productId)) as { batch_id: string; units_left: number }[]
+  if (colorId) {
+    const ids = (rows ?? []).map((r) => r.batch_id)
+    if (!ids.length) return 0
+    const inColor = must(await supabase.from('batches').select('id').in('id', ids).eq('color_id', colorId)) as { id: string }[]
+    const match = new Set((inColor ?? []).map((b) => String(b.id)))
+    return (rows ?? []).filter((r) => match.has(r.batch_id)).reduce((a, r) => a + Number(r.units_left ?? 0), 0)
+  }
   if (!label) return (rows ?? []).reduce((a, r) => a + Number(r.units_left ?? 0), 0)
   const ids = (rows ?? []).map((r) => r.batch_id)
   if (!ids.length) return 0
@@ -5158,7 +5244,7 @@ async function hostedLineMembers(shopId: string, lineId: string): Promise<LineMe
   const out: LineMember[] = []
   for (const r of rows) {
     const p = await loadProductListing(shopId, String(r.product_id))
-    out.push(memberFromRow(r, p, await hostedMemberUnitsLeft(shopId, p.id, (r.batch_label as string | null) ?? null)))
+    out.push(memberFromRow(r, p, await hostedMemberUnitsLeft(shopId, p.id, (r.batch_label as string | null) ?? null, (r.color_id as string | null) ?? null)))
   }
   return out
 }
@@ -5247,6 +5333,7 @@ export async function saveLineMember(shopId: string, lineId: string, m: LineMemb
   const row = {
     product_id: m.product_id,
     batch_label: cleanLabel(m.batch_label ?? null),
+    color_id: m.color_id ?? null,
     axis1_value: a1,
     axis2_value: (m.axis2_value ?? '').trim() || null,
     sku,

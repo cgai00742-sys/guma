@@ -74,6 +74,8 @@ import {
   type StockHoldInput,
 } from './data.types'
 import type { SeriesRow, SeriesInput } from './data.types'
+import type { ColorInput, FamilyInput, ProductFamily, ShopColor } from './data.types'
+import { cleanColorName, cleanEtsyColor, cleanHex, cleanScale, colorGuess } from './families'
 import type { ClientShelfRow, SettleInput } from './data.types'
 import { cleanPerson, findPerson, type PersonInput } from './people'
 import type { EquipmentInput, EquipmentRow, EquipmentUseInput, HardwareInput, HardwareRow, HardwareUseInput, HardwareUseRow, JobExtras } from './data.types'
@@ -3891,9 +3893,11 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
         design_cost: number | null
         design_hours: number | null
         archived: number
+        family_id: string | null
+        scale: string | null
       }[]
     >(
-      `select id, name, design_job_id, design_cost, design_hours, archived
+      `select id, name, design_job_id, design_cost, design_hours, archived, family_id, scale
        from products where shop_id = ? order by archived, name`,
       [shopId],
     ),
@@ -3901,7 +3905,7 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       (Omit<BatchRow, 'estimated'> & { product_id: string })[]
     >(
       `select s.batch_id as id, s.product_id, b.job_id, s.units_made, s.unit_cost,
-              s.made_on, b.note, b.label, s.units_sold, s.units_left, s.revenue, s.fees,
+              s.made_on, b.note, b.label, b.color_id, s.units_sold, s.units_left, s.revenue, s.fees,
               s.cost_of_sold, s.shipping_charged, s.shipping_cost, s.units_reserved, s.units_donated
        from batch_stock s
        join batches b on b.id = s.batch_id
@@ -4007,11 +4011,13 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
       id,
       shopId,
     ])
-    if (next.label !== undefined) await setBatchLabel(shopId, id, next.label)
+    if (next.label !== undefined) await d.execute('update batches set label = ? where id = ? and shop_id = ?', [cleanLabel(next.label), id, shopId])
+    if (next.colorId !== undefined) await setBatchColor(shopId, id, next.colorId)
   } else {
+    if (next.colorId) await ownedColor(shopId, next.colorId)
     await d.execute(
-      `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, label)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, label, color_id)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         shopId,
@@ -4022,59 +4028,119 @@ export async function saveBatch(shopId: string, next: BatchInput): Promise<strin
         next.madeOn,
         next.note ?? null,
         cleanLabel(next.label),
+        next.colorId ?? null,
       ],
     )
   }
   return id
 }
 
-/** Name a batch's colour or version (CG, 17 Dec 2026), or clear it. */
-export async function setBatchLabel(shopId: string, batchId: string, label: string | null): Promise<void> {
+/* ------------------------------------------------------------------ *
+ * Colors and families (0057, CG 19 Dec 2026)
+ * ------------------------------------------------------------------ */
+
+async function ownedColor(shopId: string, colorId: string): Promise<void> {
   const d = await db()
-  await d.execute('update batches set label = ? where id = ? and shop_id = ?', [cleanLabel(label), batchId, shopId])
+  const [c] = await d.select<{ id: string }[]>('select id from shop_colors where id = ? and shop_id = ?', [colorId, shopId])
+  if (!c) throw new Error('That color is not in this shop\'s list.')
+}
+
+/** The shop's colors, in their order; hidden ones last. */
+export async function listColors(shopId: string): Promise<ShopColor[]> {
+  const d = await db()
+  const rows = await d.select<ShopColor[]>(
+    'select id, name, hex, etsy_color, sort, archived from shop_colors where shop_id = ? order by archived, sort, name collate nocase',
+    [shopId],
+  )
+  return rows.map((r) => ({ ...r, sort: Number(r.sort), archived: Number(r.archived) }))
 }
 
 /**
- * Move some pieces still on the shelf into a batch of their own, under their
- * own colour or version (CG, 17 Dec 2026: Maui's 3 are 2 blue and 1 green).
- *
- * The new batch is the same pieces, so it keeps the frozen cost, the job and
- * the day: profit and stock at cost read the same before and after. Only
- * pieces still free can move -- a sold, given or held piece already has a
- * sale pointing at this batch, and moving it would rewrite that sale.
- * `restLabel`, when given, names what stays behind.
+ * Add a color to the list, or change one. A name already in the list (any
+ * case) is refused rather than made twice -- two Blues is the problem this
+ * list exists to end. A new color with no swatch or Etsy color takes the one
+ * its name says ("Ocean blue" is Blue).
  */
-export async function splitBatch(
-  shopId: string,
-  batchId: string,
-  units: number,
-  label: string,
-  restLabel?: string | null,
-): Promise<string> {
-  if (!cleanLabel(label)) throw new Error('Say the colour or version of the pieces being split off.')
-  if (!Number.isInteger(units) || units < 1) throw new Error('Split off at least one piece.')
+export async function saveColor(shopId: string, colorId: string | null, input: ColorInput): Promise<string> {
+  const d = await db()
+  const name = input.name === undefined ? undefined : cleanColorName(input.name)
+  if (input.name !== undefined && !name) throw new Error('A color needs a name.')
+  if (name) {
+    const [dup] = await d.select<{ id: string }[]>(
+      'select id from shop_colors where shop_id = ? and lower(name) = lower(?) and id <> ?',
+      [shopId, name, colorId ?? ''],
+    )
+    if (dup) throw new Error(`${name} is already in the color list.`)
+  }
+  if (!colorId) {
+    if (!name) throw new Error('A color needs a name.')
+    const guess = colorGuess(name)
+    const id = uuid()
+    const [m] = await d.select<{ s: number | null }[]>('select max(sort) as s from shop_colors where shop_id = ?', [shopId])
+    await d.execute(
+      'insert into shop_colors (id, shop_id, name, hex, etsy_color, sort) values (?, ?, ?, ?, ?, ?)',
+      [
+        id,
+        shopId,
+        name,
+        input.hex !== undefined ? cleanHex(input.hex) : guess.hex,
+        input.etsyColor !== undefined ? cleanEtsyColor(input.etsyColor) : guess.etsyColor,
+        Number(m?.s ?? 0) + 1,
+      ],
+    )
+    return id
+  }
+  await ownedColor(shopId, colorId)
+  if (name) await d.execute('update shop_colors set name = ? where id = ? and shop_id = ?', [name, colorId, shopId])
+  if (input.hex !== undefined) await d.execute('update shop_colors set hex = ? where id = ? and shop_id = ?', [cleanHex(input.hex), colorId, shopId])
+  if (input.etsyColor !== undefined)
+    await d.execute('update shop_colors set etsy_color = ? where id = ? and shop_id = ?', [cleanEtsyColor(input.etsyColor), colorId, shopId])
+  if (input.archived !== undefined)
+    await d.execute('update shop_colors set archived = ? where id = ? and shop_id = ?', [input.archived ? 1 : 0, colorId, shopId])
+  return colorId
+}
+
+/** Say every piece in a batch is this color, or null for not said. */
+export async function setBatchColor(shopId: string, batchId: string, colorId: string | null): Promise<void> {
+  if (colorId) await ownedColor(shopId, colorId)
+  const d = await db()
+  await d.execute('update batches set color_id = ? where id = ? and shop_id = ?', [colorId, batchId, shopId])
+}
+
+/**
+ * Some pieces still on the shelf are another color (CG, 17 Dec 2026: Maui's
+ * 3 are 2 blue and 1 green). The whole batch, untouched, simply changes
+ * color. Otherwise the pieces move into a batch of their own: the same
+ * pieces, so the frozen cost, the job and the day go with them, and profit
+ * and stock at cost read the same before and after. Only pieces still free
+ * can move -- a sold, given or held piece has a sale pointing at this batch.
+ * Returns the batch the pieces are now in.
+ */
+export async function recolorPieces(shopId: string, batchId: string, units: number, colorId: string | null): Promise<string> {
+  if (!Number.isInteger(units) || units < 1) throw new Error('Pick at least one piece.')
+  if (colorId) await ownedColor(shopId, colorId)
   const d = await db()
   const [b] = await d.select<
-    { product_id: string; job_id: string | null; units_made: number; unit_cost: number; made_on: string; note: string | null; units_left: number }[]
+    { product_id: string; job_id: string | null; units_made: number; unit_cost: number; made_on: string; note: string | null; color_id: string | null; units_left: number }[]
   >(
-    `select b.product_id, b.job_id, b.units_made, b.unit_cost, b.made_on, b.note, s.units_left
+    `select b.product_id, b.job_id, b.units_made, b.unit_cost, b.made_on, b.note, b.color_id, s.units_left
        from batches b join batch_stock s on s.batch_id = b.id
       where b.id = ? and b.shop_id = ?`,
     [batchId, shopId],
   )
   if (!b) throw new Error('That batch is not on the shelf any more.')
   const left = Number(b.units_left)
-  if (units > left) {
-    throw new Error(`Only ${left} of these are still on the shelf, so only ${left} can be split off.`)
-  }
-  if (units >= Number(b.units_made)) {
-    throw new Error('That is the whole batch. Name its colour instead of splitting it.')
+  if (units > left) throw new Error(`Only ${left} of these ${left === 1 ? 'is' : 'are'} still on the shelf, so only ${left} can change color.`)
+  if ((b.color_id ?? null) === colorId) return batchId
+  if (units === Number(b.units_made)) {
+    await setBatchColor(shopId, batchId, colorId)
+    return batchId
   }
   const id = uuid()
   await d.execute(
-    `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, label)
+    `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, color_id)
      values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, shopId, b.product_id, b.job_id, units, b.unit_cost, b.made_on, b.note, cleanLabel(label)],
+    [id, shopId, b.product_id, b.job_id, units, b.unit_cost, b.made_on, b.note, colorId],
   )
   await d.execute('update batches set units_made = units_made - ? where id = ? and shop_id = ?', [units, batchId, shopId])
   // The project's pieces follow, so taking a print back off the shelf later
@@ -4086,8 +4152,61 @@ export async function splitBatch(
         order by created_at desc limit ?)`,
     [id, batchId, shopId, units],
   )
-  if (restLabel !== undefined) await setBatchLabel(shopId, batchId, restLabel)
   return id
+}
+
+export async function listFamilies(shopId: string): Promise<ProductFamily[]> {
+  const d = await db()
+  const rows = await d.select<ProductFamily[]>(
+    'select id, name, series_id, sort, archived from product_families where shop_id = ? order by archived, sort, name collate nocase',
+    [shopId],
+  )
+  return rows.map((r) => ({ ...r, sort: Number(r.sort), archived: Number(r.archived) }))
+}
+
+/**
+ * Start a family or change one. Its products follow its series, so a product
+ * is never in one series while its family is in another.
+ */
+export async function saveFamily(shopId: string, familyId: string | null, input: FamilyInput): Promise<string> {
+  const d = await db()
+  const name = input.name === undefined ? undefined : (input.name ?? '').replace(/\s+/g, ' ').trim()
+  if (input.name !== undefined && !name) throw new Error('A family needs a name.')
+  if (name) {
+    const [dup] = await d.select<{ id: string }[]>(
+      'select id from product_families where shop_id = ? and archived = 0 and lower(name) = lower(?) and id <> ?',
+      [shopId, name, familyId ?? ''],
+    )
+    if (dup) throw new Error(`There is already a family called ${name}.`)
+  }
+  if (input.seriesId) {
+    const [s] = await d.select<{ id: string }[]>('select id from series where id = ? and shop_id = ?', [input.seriesId, shopId])
+    if (!s) throw new Error('That series is not in this shop.')
+  }
+  if (!familyId) {
+    if (!name) throw new Error('A family needs a name.')
+    const id = uuid()
+    await d.execute('insert into product_families (id, shop_id, name, series_id) values (?, ?, ?, ?)', [id, shopId, name, input.seriesId ?? null])
+    return id
+  }
+  const [f] = await d.select<{ id: string }[]>('select id from product_families where id = ? and shop_id = ?', [familyId, shopId])
+  if (!f) throw new Error('That family no longer exists.')
+  if (name) await d.execute('update product_families set name = ? where id = ? and shop_id = ?', [name, familyId, shopId])
+  if (input.archived !== undefined)
+    await d.execute('update product_families set archived = ? where id = ? and shop_id = ?', [input.archived ? 1 : 0, familyId, shopId])
+  if (input.seriesId !== undefined) {
+    await d.execute('update product_families set series_id = ? where id = ? and shop_id = ?', [input.seriesId, familyId, shopId])
+    await d.execute('update products set series_id = ? where family_id = ? and shop_id = ?', [input.seriesId, familyId, shopId])
+  }
+  return familyId
+}
+
+/** Take a family away. Its products stay on the Shelf, just not grouped. */
+export async function deleteFamily(shopId: string, familyId: string): Promise<void> {
+  const d = await db()
+  await d.execute('update products set family_id = null where family_id = ? and shop_id = ?', [familyId, shopId])
+  await d.execute('update product_lines set family_id = null where family_id = ? and shop_id = ?', [familyId, shopId])
+  await d.execute('delete from product_families where id = ? and shop_id = ?', [familyId, shopId])
 }
 
 export async function listSales(shopId: string, batchId?: string): Promise<SaleRow[]> {
@@ -5058,7 +5177,7 @@ async function itemsFor(shopId: string, ids: string[]): Promise<MadeSql[]> {
  * returns them to "made" -- from an open assembly or from kept, never from
  * the shelf, where they may already have sold.
  */
-export async function placeItems(shopId: string, jobId: string, ids: string[], to: ItemPlace): Promise<{ batchId?: string }> {
+export async function placeItems(shopId: string, jobId: string, ids: string[], to: ItemPlace): Promise<{ batchId?: string; productId?: string }> {
   const d = await db()
   const rows = await itemsFor(shopId, ids)
   if (rows.length !== ids.length || rows.some((r) => r.job_id !== jobId)) throw new Error('Those items are not all on this project.')
@@ -5100,9 +5219,11 @@ export async function placeItems(shopId: string, jobId: string, ids: string[], t
     )
     return {}
   }
+  if (to.colorId) await ownedColor(shopId, to.colorId)
   const productId =
     to.productId ??
     (await saveProduct(shopId, { name: to.name ?? '', designJobId: jobId, designCost: to.designCost ?? null, designHours: to.designHours ?? null }))
+  if (!to.productId && to.familyId) await updateProduct(shopId, productId, { familyId: to.familyId })
   const total = rows.reduce((a, r) => a + Number(r.unit_cost), 0)
   const batchId = await saveBatch(shopId, {
     productId,
@@ -5111,6 +5232,7 @@ export async function placeItems(shopId: string, jobId: string, ids: string[], t
     unitCost: Math.round((total / rows.length) * 1e6) / 1e6,
     madeOn: to.madeOn,
     note: shelfNote(rows.map((r) => r.label)),
+    colorId: to.colorId ?? null,
   })
   await d.execute(
     `update made_items set status = 'shelved', batch_id = ?, placed_at = ?
@@ -5119,7 +5241,7 @@ export async function placeItems(shopId: string, jobId: string, ids: string[], t
   )
   // The plates these pieces came off become the product's pictures.
   await matchShelfPhotos(shopId).catch(() => undefined)
-  return { batchId }
+  return { batchId, productId }
 }
 
 interface AssemblySql {
@@ -5290,6 +5412,27 @@ export async function updateProduct(shopId: string, productId: string, patch: Pr
     const name = patch.name.trim()
     if (!name) throw new Error('A product needs a name.')
     await d.execute('update products set name = ? where id = ? and shop_id = ?', [name, productId, shopId])
+  }
+  if (patch.scale !== undefined) {
+    await d.execute('update products set scale = ? where id = ? and shop_id = ?', [cleanScale(patch.scale), productId, shopId])
+  }
+  if (patch.familyId !== undefined) {
+    if (patch.familyId === null) {
+      await d.execute('update products set family_id = null where id = ? and shop_id = ?', [productId, shopId])
+    } else {
+      const [f] = await d.select<{ series_id: string | null }[]>(
+        'select series_id from product_families where id = ? and shop_id = ?',
+        [patch.familyId, shopId],
+      )
+      if (!f) throw new Error('That family no longer exists.')
+      // The product follows its family into the family's series.
+      await d.execute('update products set family_id = ?, series_id = ? where id = ? and shop_id = ?', [
+        patch.familyId,
+        f.series_id ?? null,
+        productId,
+        shopId,
+      ])
+    }
   }
 }
 
@@ -6140,9 +6283,18 @@ export async function searchEtsyTaxonomy(shopId: string, query: string, limit = 
  * Product lines (CG, 19 Dec 2026)
  * ------------------------------------------------------------------ */
 
-/** Stock of one member: the product's, or only its batches with that label. */
-async function memberUnitsLeft(shopId: string, productId: string, label: string | null): Promise<number> {
+/** Stock of one member: the product's, or only its batches in that color
+ *  (0057), or -- for a member saved before colors -- with that label. */
+async function memberUnitsLeft(shopId: string, productId: string, label: string | null, colorId: string | null = null): Promise<number> {
   const d = await db()
+  if (colorId) {
+    const [r] = await d.select<{ n: number | null }[]>(
+      `select sum(s.units_left) as n from batch_stock s join batches b on b.id = s.batch_id
+        where s.shop_id = ? and s.product_id = ? and b.color_id = ?`,
+      [shopId, productId, colorId],
+    )
+    return Number(r?.n ?? 0)
+  }
   const rows = label
     ? await d.select<{ n: number | null }[]>(
         `select sum(s.units_left) as n from batch_stock s join batches b on b.id = s.batch_id
@@ -6162,7 +6314,7 @@ async function lineMembers(shopId: string, lineId: string): Promise<LineMember[]
   const out: LineMember[] = []
   for (const r of rows) {
     const p = await loadProductListing(shopId, String(r.product_id))
-    out.push(memberFromRow(r, p, await memberUnitsLeft(shopId, p.id, (r.batch_label as string | null) ?? null)))
+    out.push(memberFromRow(r, p, await memberUnitsLeft(shopId, p.id, (r.batch_label as string | null) ?? null, (r.color_id as string | null) ?? null)))
   }
   return out
 }
@@ -6280,18 +6432,19 @@ export async function saveLineMember(shopId: string, lineId: string, m: LineMemb
   const sku = String(m.sku ?? '').trim()
   if (!a1) throw new Error('A member needs a value for the first variation, e.g. Maui.')
   if (!sku) throw new Error('A member needs a sku.')
-  const vals = [m.product_id, cleanLabel(m.batch_label ?? null), a1, (m.axis2_value ?? '').trim() || null, sku, (m.photo_path ?? '').trim() || null]
+  if (m.color_id) await ownedColor(shopId, m.color_id)
+  const vals = [m.product_id, cleanLabel(m.batch_label ?? null), m.color_id ?? null, a1, (m.axis2_value ?? '').trim() || null, sku, (m.photo_path ?? '').trim() || null]
   try {
     if (m.id) {
       await d.execute(
-        'update product_line_members set product_id = ?, batch_label = ?, axis1_value = ?, axis2_value = ?, sku = ?, photo_path = ? where id = ? and line_id = ? and shop_id = ?',
+        'update product_line_members set product_id = ?, batch_label = ?, color_id = ?, axis1_value = ?, axis2_value = ?, sku = ?, photo_path = ? where id = ? and line_id = ? and shop_id = ?',
         [...vals, m.id, lineId, shopId],
       )
       return m.id
     }
     const id = uuid()
     await d.execute(
-      'insert into product_line_members (id, shop_id, line_id, product_id, batch_label, axis1_value, axis2_value, sku, photo_path) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'insert into product_line_members (id, shop_id, line_id, product_id, batch_label, color_id, axis1_value, axis2_value, sku, photo_path) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [id, shopId, lineId, ...vals],
     )
     return id
