@@ -95,8 +95,8 @@ describe('variations changed on Etsy', () => {
     const maui = line([member({ axis1_value: 'Green', axis2_value: null, sku: 'MAUI-GRN-465K' }), member({ id: 'b', axis1_value: 'Blue', axis2_value: null, sku: 'MAUI-BLU-465K' })], { axis1_name: 'Color', axis2_name: null, axis1_property_id: 200 })
     const next = inventoryBody(maui, 22, byHand)
     expect(next.products.map((p) => p.property_values[0])).toEqual([
-      { property_id: 200, value_ids: [49974750678], values: ['Green'] },
-      { property_id: 200, value_ids: [49928889192], values: ['Blue'] },
+      { property_id: 200, property_name: 'Primary color', value_ids: [49974750678], values: ['Green'] },
+      { property_id: 200, property_name: 'Primary color', value_ids: [49928889192], values: ['Blue'] },
     ])
     expect(inventoryConflict(byHand, null, next)).toEqual([])
     // Same colours as custom variations would be a different listing: refused.

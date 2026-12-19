@@ -23,7 +23,7 @@
  * id Etsy gave it once it has), and whether Etsy accepts quantity 0 on a
  * disabled offering.
  */
-import type { LineMember, ProductLine } from './data.types'
+import { ETSY_VARIATION_PROPERTIES, type LineMember, type ProductLine } from './data.types'
 import { draftPayload, requiredBlocks, type DraftPayload, type ListingFields, type ListingTexts, type ShippingProfileInfo } from './listing'
 
 export const CUSTOM_PROPERTY_IDS = [513, 514, 516] as const
@@ -235,8 +235,10 @@ export function inventoryBody(line: ProductLine, readinessStateId: number | null
     const m = find(v1, v2)
     const pv = (axis: (typeof axes)[number], value: string): EtsyPropertyValue => {
       const id = ids(axis.id, value)
-      // Etsy names its own properties (Primary color); a custom one takes Guma's name.
-      return { property_id: axis.id, ...(isCustom(axis.id) ? { property_name: axis.name } : {}), value_ids: id ? [id] : [], values: [value] }
+      // Etsy wants property_name on every value (a 400 without it, 19 Dec
+      // 2026): its own name for its own properties, Guma's for a custom one.
+      const name = isCustom(axis.id) ? axis.name : (ETSY_VARIATION_PROPERTIES.get(axis.id) ?? axis.name)
+      return { property_id: axis.id, property_name: name, value_ids: id ? [id] : [], values: [value] }
     }
     products.push({
       sku: m?.sku ?? '',
