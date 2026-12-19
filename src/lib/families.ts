@@ -114,8 +114,10 @@ export function shortName(name: string, family: string | null | undefined): stri
   const f = family.trim().toLowerCase()
   const n = name.trim()
   if (!f || !n.toLowerCase().startsWith(f)) return n
-  const rest = n.slice(f.length).replace(/^\s*[–—\-:,·]\s*/, '').trim()
-  return rest || n
+  // Only strip a whole family name followed by a separator, so "Maui Nui – …"
+  // inside the Maui family keeps its own name instead of showing "Nui – …".
+  const m = n.slice(f.length).match(/^\s*[–—\-:,·]\s*(.+)$/)
+  return m ? m[1].trim() : n
 }
 
 /** Pieces left per color across a product's batches, in list order, none-yet last. */

@@ -29,6 +29,8 @@ describe('the standard name, Island – Format · Scale', () => {
   it('shows only the part after the family inside it', () => {
     expect(shortName('Maui – Hang + magnet · 1:465k', 'Maui')).toBe('Hang + magnet · 1:465k')
     expect(shortName('BathyTopo of Maui', 'Maui')).toBe('BathyTopo of Maui')
+    expect(shortName('Maui Nui – 12×7 in model · 1:780k', 'Maui')).toBe('Maui Nui – 12×7 in model · 1:780k')
+    expect(shortName('Maui 2mm Base', 'Maui')).toBe('Maui 2mm Base')
     expect(shortName('Maui', 'Maui')).toBe('Maui')
   })
 })
