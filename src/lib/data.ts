@@ -1065,3 +1065,41 @@ export async function replaceEtsyTaxonomy(shopId: string, rows: import('./data.t
 export async function searchEtsyTaxonomy(shopId: string, query: string, limit?: number): Promise<{ rows: import('./data.types').EtsyTaxonomyRow[]; cached: number; fetched_at: string | null }> {
   return (await backend()).searchEtsyTaxonomy(shopId, query, limit)
 }
+
+/* Product lines: one Etsy listing, many Shelf products (CG, 19 Dec 2026). */
+export async function listProductLines(shopId: string): Promise<import('./data.types').ProductLine[]> {
+  return (await backend()).listProductLines(shopId)
+}
+export async function loadProductLine(shopId: string, lineId: string): Promise<import('./data.types').ProductLine> {
+  return (await backend()).loadProductLine(shopId, lineId)
+}
+export async function linesOfProduct(shopId: string, productId: string): Promise<{ id: string; name: string; etsy_listing_id: string | null }[]> {
+  return (await backend()).linesOfProduct(shopId, productId)
+}
+export async function saveProductLine(shopId: string, lineId: string | null, patch: import('./data.types').ProductLinePatch): Promise<string> {
+  return (await backend()).saveProductLine(shopId, lineId, patch)
+}
+export async function setProductLineMedia(shopId: string, lineId: string, media: { kind: import('./data.types').ProductMediaKind; path: string; etsy_image_id?: string | null }[]): Promise<void> {
+  return (await backend()).setProductLineMedia(shopId, lineId, media)
+}
+export async function setLineMediaImageId(shopId: string, lineId: string, path: string, imageId: string | null): Promise<void> {
+  return (await backend()).setLineMediaImageId(shopId, lineId, path, imageId)
+}
+export async function clearLineImageId(shopId: string, imageId: string): Promise<void> {
+  return (await backend()).clearLineImageId(shopId, imageId)
+}
+export async function setProductLineEtsy(shopId: string, lineId: string, patch: import('./data.types').ProductLineEtsyPatch): Promise<void> {
+  return (await backend()).setProductLineEtsy(shopId, lineId, patch)
+}
+export async function saveLineMember(shopId: string, lineId: string, m: import('./data.types').LineMemberInput): Promise<string> {
+  return (await backend()).saveLineMember(shopId, lineId, m)
+}
+export async function detachLineMember(shopId: string, lineId: string, memberId: string): Promise<void> {
+  return (await backend()).detachLineMember(shopId, lineId, memberId)
+}
+export async function logLineEvent(shopId: string, lineId: string, ev: { tool: string; listingId?: string | null; result: string; detail?: string | null }): Promise<void> {
+  return (await backend()).logLineEvent(shopId, lineId, ev)
+}
+export async function listLineEvents(shopId: string, lineId: string, limit?: number): Promise<import('./data.types').ProductEventRow[]> {
+  return (await backend()).listLineEvents(shopId, lineId, limit)
+}

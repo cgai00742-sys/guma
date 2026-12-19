@@ -41,6 +41,7 @@ export type Data = Pick<
   | 'loadListingTexts'
   | 'replaceEtsyTaxonomy'
   | 'searchEtsyTaxonomy'
+  | 'linesOfProduct'
 >
 
 export interface Files {
@@ -55,13 +56,13 @@ export interface Deps {
   now?: () => Date
 }
 
-const iso = (d: Deps) => (d.now ? d.now() : new Date()).toISOString()
+export const iso = (d: Deps) => (d.now ? d.now() : new Date()).toISOString()
 
-async function texts(d: Deps): Promise<ListingTexts> {
+export async function texts(d: Deps): Promise<ListingTexts> {
   return mergeTexts((await d.data.loadListingTexts(d.shopId)) as never)
 }
 
-async function etsyShopId(d: Deps): Promise<string> {
+export async function etsyShopId(d: Deps): Promise<string> {
   const c = await d.data.loadEtsyConnection(d.shopId)
   if (!c?.etsy_shop_id) throw new Error('Etsy is not connected yet. Connect it in Guma → Settings → Etsy.')
   return c.etsy_shop_id
@@ -86,12 +87,21 @@ async function logged<T>(d: Deps, productId: string, tool: string, listingId: st
  * profile_type), the profiles are read from Etsy once more -- reads only --
  * so a calculated profile is never mistaken for a fixed-price one.
  */
-async function shippingOf(d: Deps, p: ProductListing): Promise<ShippingProfileInfo | null> {
+export async function shippingOf(d: Deps, p: { etsy_shipping_profile_id: string | null }): Promise<ShippingProfileInfo | null> {
   const conn = await d.data.loadEtsyConnection(d.shopId)
   const info = shippingProfileInfo(p.etsy_shipping_profile_id, conn?.shipping_profiles)
   if (!info || info.kind !== null || !conn?.etsy_shop_id) return info
   const fresh = await syncShop(d)
   return shippingProfileInfo(p.etsy_shipping_profile_id, fresh.shipping_profiles)
+}
+
+/** A product in a product line is sold through the line's listing. */
+async function refuseIfInLine(d: Deps, productId: string, tool: string) {
+  const lines = await d.data.linesOfProduct(d.shopId, productId)
+  if (!lines.length) return
+  const why = `This product belongs to the product line "${lines[0]!.name}"${lines[0]!.etsy_listing_id ? ` (Etsy listing ${lines[0]!.etsy_listing_id})` : ''}. Its listing is the line's: use guma_etsy_line_sync.`
+  await d.data.logProductEvent(d.shopId, productId, { tool, result: 'refused', detail: why })
+  throw new Error(why)
 }
 
 /* ------------------------------------------------------------------ *
@@ -158,15 +168,15 @@ async function checkMedia(p: ProductListing, t: ListingTexts, files: Files): Pro
   return mediaProblems(p.media, facts, t)
 }
 
-function refuse(problems: string[]): never {
+export function refuse(problems: string[]): never {
   throw new Error(`Not sent to Etsy. Fix these first:\n- ${problems.join('\n- ')}`)
 }
 
-const mimeOf = (path: string) => {
+export const mimeOf = (path: string) => {
   const ext = path.toLowerCase().split('.').pop()
   return ext === 'png' ? 'image/png' : ext === 'mov' ? 'video/quicktime' : ext === 'mp4' ? 'video/mp4' : 'image/jpeg'
 }
-const baseName = (path: string) => path.split(/[\\/]/).pop() || 'file'
+export const baseName = (path: string) => path.split(/[\\/]/).pop() || 'file'
 
 async function uploadMedia(d: Deps, files: Files, p: ProductListing, shop: string, listingId: string, tool: string) {
   const photos = p.media.filter((m) => m.kind === 'photo')
@@ -202,6 +212,7 @@ async function uploadMedia(d: Deps, files: Files, p: ProductListing, shop: strin
  */
 export async function createDraft(d: Deps, files: Files, productId: string, opts: { dryRun?: boolean } = {}) {
   const p = await d.data.loadProductListing(d.shopId, productId)
+  await refuseIfInLine(d, productId, 'guma_etsy_create_draft')
   if (p.etsy_listing_id)
     throw new Error(
       `This product already has Etsy listing ${p.etsy_listing_id}. Use guma_etsy_update_draft to change it; a second listing would be a duplicate.`,
@@ -275,7 +286,18 @@ function priceOf(l: any): number | null {
  */
 export async function updateDraft(d: Deps, files: Files, productId: string, opts: { dryRun?: boolean; media?: boolean } = {}) {
   const p = await d.data.loadProductListing(d.shopId, productId)
+  await refuseIfInLine(d, productId, 'guma_etsy_update_draft')
   if (!p.etsy_listing_id) throw new Error('This product has no Etsy listing yet. Use guma_etsy_create_draft first.')
+  // One price and one quantity would wipe variations (CG, 19 Dec 2026):
+  // a listing with them is a line's, changed only by guma_etsy_line_sync.
+  const inv = await logged(d, productId, 'guma_etsy_update_draft', p.etsy_listing_id, 'read inventory for variations', () =>
+    d.client.request<any>('GET', `/listings/${p.etsy_listing_id}/inventory`),
+  )
+  if ((inv.products ?? []).length > 1 || (inv.products ?? []).some((x: any) => (x.property_values ?? []).length)) {
+    const why = `Etsy listing ${p.etsy_listing_id} has variations. guma_etsy_update_draft sends one price and quantity, which would wipe them: make it a product line and use guma_etsy_line_sync.`
+    await d.data.logProductEvent(d.shopId, productId, { tool: 'guma_etsy_update_draft', listingId: p.etsy_listing_id, result: 'refused', detail: why })
+    throw new Error(why)
+  }
   const t = await texts(d)
   const built = draftPayload(p, t, await shippingOf(d, p))
   const problems = [...(built.payload ? [] : built.problems), ...(opts.media ? await checkMedia(p, t, files) : [])]
@@ -338,7 +360,6 @@ export async function updateDraft(d: Deps, files: Files, productId: string, opts
       d.client.request('PATCH', `/shops/${shop}/listings/${p.etsy_listing_id}`, { form: toForm(listingFields) }),
     )
   if (inventoryChanged) {
-    const inv = await d.client.request<any>('GET', `/listings/${p.etsy_listing_id}/inventory`)
     const products = (inv.products ?? []).map((pr: any) => ({
       sku: pr.sku ?? '',
       property_values: (pr.property_values ?? []).map((v: any) => ({

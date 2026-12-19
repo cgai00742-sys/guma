@@ -136,7 +136,11 @@ beforeEach(() => vi.clearAllMocks())
 describe('the boundary', () => {
   it('publishes no tool that can touch money, commit the shop, or delete', async () => {
     const { toolsFor } = await import('./tools')
-    const names = toolsFor('write').map((t) => t.name).join(' ')
+    // Two named on purpose (CG, 19 Dec 2026): taking a member out of a line
+    // touches nothing but Guma, and removing listing images needs confirm,
+    // keeps the last image, and Etsy can restore an image by its id.
+    const allowed = new Set(['guma_line_remove_member', 'guma_etsy_remove_images'])
+    const names = toolsFor('write').map((t) => t.name).filter((n) => !allowed.has(n)).join(' ')
     // Not a spelling check — these are the verbs a model would reach for.
     for (const forbidden of [
       'payment',

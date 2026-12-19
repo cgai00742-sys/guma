@@ -31,6 +31,7 @@ import Database from '@tauri-apps/plugin-sql'
 import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
 import { listingFromRow, listingPatchColumns, parseJsonList, type EtsyConnectionRow, type EtsyTaxonomyRow, type ProductEtsyPatch, type ProductEventRow, type ProductListing, type ProductListingPatch, type ProductMediaKind, type ProductMediaRow } from './data.types'
 import { spoolSaveError, validateSpool } from './spools'
+import { lineFromRow, linePatchColumns, memberFromRow, type LineMediaRow, type LineMember, type LineMemberInput, type ProductLine, type ProductLineEtsyPatch, type ProductLinePatch } from './data.types'
 import { round2, type MaterialRef, type PrinterRef } from './pricing'
 import { feeFor } from './selling'
 import { changeCopies, copyList, countsOf, describeCopiesChange, movable, moveStates, plateCopies, queuedCopies, movedCopies, planMerge, renumberCopies, setStates, statesOf, statusOf } from './copies'
@@ -6132,4 +6133,198 @@ export async function searchEtsyTaxonomy(shopId: string, query: string, limit = 
     [shopId, ...words.map((w) => `%${w}%`), limit],
   )
   return { rows, cached: Number(c?.n ?? 0), fetched_at: c?.at ?? null }
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Product lines (CG, 19 Dec 2026)
+ * ------------------------------------------------------------------ */
+
+/** Stock of one member: the product's, or only its batches with that label. */
+async function memberUnitsLeft(shopId: string, productId: string, label: string | null): Promise<number> {
+  const d = await db()
+  const rows = label
+    ? await d.select<{ n: number | null }[]>(
+        `select sum(s.units_left) as n from batch_stock s join batches b on b.id = s.batch_id
+          where s.shop_id = ? and s.product_id = ? and lower(trim(b.label)) = lower(trim(?))`,
+        [shopId, productId, label],
+      )
+    : await d.select<{ n: number | null }[]>('select sum(units_left) as n from batch_stock where shop_id = ? and product_id = ?', [shopId, productId])
+  return Number(rows[0]?.n ?? 0)
+}
+
+async function lineMembers(shopId: string, lineId: string): Promise<LineMember[]> {
+  const d = await db()
+  const rows = await d.select<Record<string, unknown>[]>(
+    'select * from product_line_members where shop_id = ? and line_id = ? order by axis1_value, axis2_value, created_at, rowid',
+    [shopId, lineId],
+  )
+  const out: LineMember[] = []
+  for (const r of rows) {
+    const p = await loadProductListing(shopId, String(r.product_id))
+    out.push(memberFromRow(r, p, await memberUnitsLeft(shopId, p.id, (r.batch_label as string | null) ?? null)))
+  }
+  return out
+}
+
+async function lineMedia(shopId: string, lineId: string): Promise<LineMediaRow[]> {
+  const d = await db()
+  const rows = await d.select<Record<string, unknown>[]>(
+    'select id, kind, path, sort, etsy_image_id from product_line_media where shop_id = ? and line_id = ? order by sort, created_at, rowid',
+    [shopId, lineId],
+  )
+  return rows.map((r) => ({ id: String(r.id), kind: r.kind as ProductMediaKind, path: String(r.path), sort: Number(r.sort), etsy_image_id: r.etsy_image_id == null ? null : String(r.etsy_image_id) }))
+}
+
+export async function listProductLines(shopId: string): Promise<ProductLine[]> {
+  const d = await db()
+  const rows = await d.select<Record<string, unknown>[]>('select * from product_lines where shop_id = ? order by archived, name', [shopId])
+  const out: ProductLine[] = []
+  for (const r of rows) out.push(lineFromRow(r, await lineMedia(shopId, String(r.id)), await lineMembers(shopId, String(r.id))))
+  return out
+}
+
+export async function loadProductLine(shopId: string, lineId: string): Promise<ProductLine> {
+  const d = await db()
+  const [r] = await d.select<Record<string, unknown>[]>('select * from product_lines where id = ? and shop_id = ?', [lineId, shopId])
+  if (!r) throw new Error(`No product line ${lineId}. guma_lines_list shows the ids.`)
+  return lineFromRow(r, await lineMedia(shopId, lineId), await lineMembers(shopId, lineId))
+}
+
+/** The lines a product belongs to (normally none or one). */
+export async function linesOfProduct(shopId: string, productId: string): Promise<{ id: string; name: string; etsy_listing_id: string | null }[]> {
+  const d = await db()
+  return d.select<{ id: string; name: string; etsy_listing_id: string | null }[]>(
+    `select distinct l.id, l.name, l.etsy_listing_id from product_lines l join product_line_members m on m.line_id = l.id
+      where l.shop_id = ? and m.product_id = ?`,
+    [shopId, productId],
+  )
+}
+
+export async function saveProductLine(shopId: string, lineId: string | null, patch: ProductLinePatch): Promise<string> {
+  const d = await db()
+  const cols = linePatchColumns(patch, (b) => (b ? 1 : 0))
+  const id = lineId ?? uuid()
+  if (!lineId) {
+    if (!cols.name) throw new Error('A new product line needs a name.')
+    await d.execute('insert into product_lines (id, shop_id, name) values (?, ?, ?)', [id, shopId, cols.name])
+  } else {
+    const [x] = await d.select<{ id: string }[]>('select id from product_lines where id = ? and shop_id = ?', [id, shopId])
+    if (!x) throw new Error(`No product line ${id}.`)
+  }
+  const keys = Object.keys(cols)
+  if (keys.length)
+    await d.execute(`update product_lines set ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? where id = ? and shop_id = ?`, [
+      ...keys.map((k) => cols[k]),
+      nowIso(),
+      id,
+      shopId,
+    ])
+  return id
+}
+
+/** Replace the line's files, keeping the Etsy image id of any file kept. */
+export async function setProductLineMedia(shopId: string, lineId: string, media: { kind: ProductMediaKind; path: string; etsy_image_id?: string | null }[]): Promise<void> {
+  const d = await db()
+  const before = await lineMedia(shopId, lineId)
+  await d.execute('delete from product_line_media where line_id = ? and shop_id = ?', [lineId, shopId])
+  let sort = 0
+  for (const m of media) {
+    if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
+    const path = String(m.path ?? '').trim()
+    if (!path) continue
+    const kept = m.etsy_image_id !== undefined ? m.etsy_image_id : (before.find((b) => b.kind === m.kind && b.path === path)?.etsy_image_id ?? null)
+    await d.execute('insert into product_line_media (id, shop_id, line_id, kind, path, sort, etsy_image_id) values (?, ?, ?, ?, ?, ?, ?)', [
+      uuid(),
+      shopId,
+      lineId,
+      m.kind,
+      path,
+      (sort += 1),
+      kept,
+    ])
+  }
+  await d.execute('update product_lines set updated_at = ? where id = ?', [nowIso(), lineId])
+}
+
+/** Record which Etsy image a line file became (null: no longer on Etsy). */
+export async function setLineMediaImageId(shopId: string, lineId: string, path: string, imageId: string | null): Promise<void> {
+  const d = await db()
+  await d.execute("update product_line_media set etsy_image_id = ? where shop_id = ? and line_id = ? and path = ? and kind = 'photo'", [imageId, shopId, lineId, path])
+}
+
+/** Forget an Etsy image on every line file that pointed at it. */
+export async function clearLineImageId(shopId: string, imageId: string): Promise<void> {
+  const d = await db()
+  await d.execute('update product_line_media set etsy_image_id = null where shop_id = ? and etsy_image_id = ?', [shopId, imageId])
+}
+
+export async function setProductLineEtsy(shopId: string, lineId: string, patch: ProductLineEtsyPatch): Promise<void> {
+  const d = await db()
+  const cols: Record<string, unknown> = {}
+  for (const k of ['etsy_listing_id', 'etsy_state', 'etsy_last_synced_at'] as const) if (k in patch) cols[k] = patch[k] ?? null
+  if ('etsy_inventory_seen' in patch) cols.etsy_inventory_seen = patch.etsy_inventory_seen == null ? null : JSON.stringify(patch.etsy_inventory_seen)
+  const keys = Object.keys(cols)
+  if (!keys.length) return
+  await d.execute(`update product_lines set ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? where id = ? and shop_id = ?`, [...keys.map((k) => cols[k]), nowIso(), lineId, shopId])
+}
+
+/** Add a member, or change one (input.id). Returns its id. */
+export async function saveLineMember(shopId: string, lineId: string, m: LineMemberInput): Promise<string> {
+  const d = await db()
+  const [line] = await d.select<{ id: string }[]>('select id from product_lines where id = ? and shop_id = ?', [lineId, shopId])
+  if (!line) throw new Error(`No product line ${lineId}.`)
+  const [prod] = await d.select<{ id: string }[]>('select id from products where id = ? and shop_id = ?', [m.product_id, shopId])
+  if (!prod) throw new Error(`No product ${m.product_id}.`)
+  const a1 = String(m.axis1_value ?? '').trim()
+  const sku = String(m.sku ?? '').trim()
+  if (!a1) throw new Error('A member needs a value for the first variation, e.g. Maui.')
+  if (!sku) throw new Error('A member needs a sku.')
+  const vals = [m.product_id, cleanLabel(m.batch_label ?? null), a1, (m.axis2_value ?? '').trim() || null, sku, (m.photo_path ?? '').trim() || null]
+  try {
+    if (m.id) {
+      await d.execute(
+        'update product_line_members set product_id = ?, batch_label = ?, axis1_value = ?, axis2_value = ?, sku = ?, photo_path = ? where id = ? and line_id = ? and shop_id = ?',
+        [...vals, m.id, lineId, shopId],
+      )
+      return m.id
+    }
+    const id = uuid()
+    await d.execute(
+      'insert into product_line_members (id, shop_id, line_id, product_id, batch_label, axis1_value, axis2_value, sku, photo_path) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, shopId, lineId, ...vals],
+    )
+    return id
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (/UNIQUE/i.test(msg)) throw new Error(/sku/.test(msg) ? `The sku "${sku}" is already used.` : `This line already has ${a1}${m.axis2_value ? ` / ${m.axis2_value}` : ''}.`)
+    throw e
+  }
+}
+
+/** Take a member out of a line. The product itself stays on the Shelf. */
+export async function detachLineMember(shopId: string, lineId: string, memberId: string): Promise<void> {
+  const d = await db()
+  await d.execute('delete from product_line_members where id = ? and line_id = ? and shop_id = ?', [memberId, lineId, shopId])
+}
+
+export async function logLineEvent(shopId: string, lineId: string, ev: { tool: string; listingId?: string | null; result: string; detail?: string | null }): Promise<void> {
+  const d = await db()
+  await d.execute('insert into product_line_events (id, shop_id, line_id, tool, listing_id, result, detail) values (?, ?, ?, ?, ?, ?, ?)', [
+    uuid(),
+    shopId,
+    lineId,
+    ev.tool,
+    ev.listingId ?? null,
+    ev.result,
+    ev.detail ?? null,
+  ])
+}
+
+export async function listLineEvents(shopId: string, lineId: string, limit = 50): Promise<ProductEventRow[]> {
+  const d = await db()
+  return d.select<ProductEventRow[]>(
+    'select id, at, tool, listing_id, result, detail from product_line_events where shop_id = ? and line_id = ? order by at desc, rowid desc limit ?',
+    [shopId, lineId, limit],
+  )
 }

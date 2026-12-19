@@ -219,6 +219,22 @@ create and on update, and show in the dry run. A calculated-shipping product
 missing any of them is refused before anything is sent. With a fixed-price
 profile they are not sent.
 
+**Product lines (variations).** One Etsy listing per island, where the buyer
+picks Color (and Size, once an island comes in more than one). A line holds
+the listing (words, profiles, photos, Etsy id); each choice is a member: a
+Shelf product, optionally narrowed to one Shelf batch label, with its own
+sku and linked photo. Price and stock stay on the product, so
+`guma_etsy_line_sync` sends one offering per member (quantity = Shelf stock,
+a member at 0 is disabled, not dropped). A variation can be Etsy's own
+Primary color (property 200, shown in Etsy's colour filter) or a custom one
+(513/514). The sync reads the listing's inventory first and refuses if its
+variations were edited on Etsy since the last sync (hand-made variations
+that are the line's own choices are adopted); `force_inventory: true`
+overrides after a dry run. It never publishes or unpublishes.
+`guma_etsy_update_draft` refuses a product in a line, or a listing with
+variations. `guma_etsy_remove_images` needs `confirm: true` and never removes
+the last image.
+
 ## The one rule
 
 **The AI reads the mess. The math stays deterministic.**

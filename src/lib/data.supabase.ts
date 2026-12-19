@@ -18,6 +18,7 @@ import { describePartEdit, describeProjectEdits, type ProjectBefore } from './ed
 import { supabase } from './supabase'
 import { listingFromRow, listingPatchColumns, parseJsonList, type EtsyConnectionRow, type EtsyTaxonomyRow, type ProductEtsyPatch, type ProductEventRow, type ProductListing, type ProductListingPatch, type ProductMediaKind, type ProductMediaRow } from './data.types'
 import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
+import { lineFromRow, linePatchColumns, memberFromRow, type LineMediaRow, type LineMember, type LineMemberInput, type ProductLine, type ProductLineEtsyPatch, type ProductLinePatch } from './data.types'
 import { spoolSaveError, validateSpool } from './spools'
 import { round2, type MaterialRef, type PrinterRef } from './pricing'
 import { feeFor } from './selling'
@@ -5134,4 +5135,144 @@ export async function searchEtsyTaxonomy(shopId: string, query: string, limit = 
   const res = await q.order('level', { ascending: false }).order('path').limit(limit)
   if (res.error) throw res.error
   return { rows: (res.data ?? []) as EtsyTaxonomyRow[], cached: res.count ?? 0, fetched_at: null }
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Product lines: see data.local.ts for the reasons.
+ * ------------------------------------------------------------------ */
+
+async function hostedMemberUnitsLeft(shopId: string, productId: string, label: string | null): Promise<number> {
+  const rows = must(await supabase.from('batch_stock').select('batch_id, units_left').eq('shop_id', shopId).eq('product_id', productId)) as { batch_id: string; units_left: number }[]
+  if (!label) return (rows ?? []).reduce((a, r) => a + Number(r.units_left ?? 0), 0)
+  const ids = (rows ?? []).map((r) => r.batch_id)
+  if (!ids.length) return 0
+  const labels = must(await supabase.from('batches').select('id, label').in('id', ids)) as { id: string; label: string | null }[]
+  const want = label.trim().toLowerCase()
+  const match = new Set((labels ?? []).filter((b) => (b.label ?? '').trim().toLowerCase() === want).map((b) => b.id))
+  return (rows ?? []).filter((r) => match.has(r.batch_id)).reduce((a, r) => a + Number(r.units_left ?? 0), 0)
+}
+
+async function hostedLineMembers(shopId: string, lineId: string): Promise<LineMember[]> {
+  const rows = (must(await supabase.from('product_line_members').select('*').eq('shop_id', shopId).eq('line_id', lineId).order('axis1_value')) ?? []) as Record<string, unknown>[]
+  const out: LineMember[] = []
+  for (const r of rows) {
+    const p = await loadProductListing(shopId, String(r.product_id))
+    out.push(memberFromRow(r, p, await hostedMemberUnitsLeft(shopId, p.id, (r.batch_label as string | null) ?? null)))
+  }
+  return out
+}
+
+async function hostedLineMedia(shopId: string, lineId: string): Promise<LineMediaRow[]> {
+  const rows = (must(await supabase.from('product_line_media').select('id, kind, path, sort, etsy_image_id').eq('shop_id', shopId).eq('line_id', lineId).order('sort')) ?? []) as Record<string, unknown>[]
+  return rows.map((r) => ({ id: String(r.id), kind: r.kind as ProductMediaKind, path: String(r.path), sort: Number(r.sort), etsy_image_id: r.etsy_image_id == null ? null : String(r.etsy_image_id) }))
+}
+
+/** See data.local.ts's listProductLines. */
+export async function listProductLines(shopId: string): Promise<ProductLine[]> {
+  const rows = (must(await supabase.from('product_lines').select('*').eq('shop_id', shopId).order('name')) ?? []) as Record<string, unknown>[]
+  const out: ProductLine[] = []
+  for (const r of rows) out.push(lineFromRow(r, await hostedLineMedia(shopId, String(r.id)), await hostedLineMembers(shopId, String(r.id))))
+  return out
+}
+
+/** See data.local.ts's loadProductLine. */
+export async function loadProductLine(shopId: string, lineId: string): Promise<ProductLine> {
+  const r = must(await supabase.from('product_lines').select('*').eq('id', lineId).eq('shop_id', shopId).maybeSingle()) as Record<string, unknown> | null
+  if (!r) throw new Error(`No product line ${lineId}.`)
+  return lineFromRow(r, await hostedLineMedia(shopId, lineId), await hostedLineMembers(shopId, lineId))
+}
+
+/** See data.local.ts's linesOfProduct. */
+export async function linesOfProduct(shopId: string, productId: string): Promise<{ id: string; name: string; etsy_listing_id: string | null }[]> {
+  const mem = (must(await supabase.from('product_line_members').select('line_id').eq('shop_id', shopId).eq('product_id', productId)) ?? []) as { line_id: string }[]
+  const ids = [...new Set(mem.map((m) => m.line_id))]
+  if (!ids.length) return []
+  return (must(await supabase.from('product_lines').select('id, name, etsy_listing_id').in('id', ids)) ?? []) as { id: string; name: string; etsy_listing_id: string | null }[]
+}
+
+/** See data.local.ts's saveProductLine. */
+export async function saveProductLine(shopId: string, lineId: string | null, patch: ProductLinePatch): Promise<string> {
+  const cols = linePatchColumns(patch, (b) => b)
+  if (!lineId) {
+    if (!cols.name) throw new Error('A new product line needs a name.')
+    const row = must(await supabase.from('product_lines').insert({ shop_id: shopId, ...cols, updated_at: listingNow() }).select('id').single()) as { id: string }
+    return row.id
+  }
+  if (Object.keys(cols).length) must(await supabase.from('product_lines').update({ ...cols, updated_at: listingNow() }).eq('id', lineId).eq('shop_id', shopId))
+  return lineId
+}
+
+/** See data.local.ts's setProductLineMedia. */
+export async function setProductLineMedia(shopId: string, lineId: string, media: { kind: ProductMediaKind; path: string; etsy_image_id?: string | null }[]): Promise<void> {
+  const before = await hostedLineMedia(shopId, lineId)
+  must(await supabase.from('product_line_media').delete().eq('line_id', lineId).eq('shop_id', shopId))
+  const rows = media
+    .filter((m) => String(m.path ?? '').trim())
+    .map((m, i) => {
+      if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
+      const path = m.path.trim()
+      const kept = m.etsy_image_id !== undefined ? m.etsy_image_id : (before.find((b) => b.kind === m.kind && b.path === path)?.etsy_image_id ?? null)
+      return { shop_id: shopId, line_id: lineId, kind: m.kind, path, sort: i + 1, etsy_image_id: kept }
+    })
+  if (rows.length) must(await supabase.from('product_line_media').insert(rows))
+  must(await supabase.from('product_lines').update({ updated_at: listingNow() }).eq('id', lineId).eq('shop_id', shopId))
+}
+
+/** See data.local.ts's setLineMediaImageId. */
+export async function setLineMediaImageId(shopId: string, lineId: string, path: string, imageId: string | null): Promise<void> {
+  must(await supabase.from('product_line_media').update({ etsy_image_id: imageId }).eq('shop_id', shopId).eq('line_id', lineId).eq('path', path).eq('kind', 'photo'))
+}
+
+/** See data.local.ts's clearLineImageId. */
+export async function clearLineImageId(shopId: string, imageId: string): Promise<void> {
+  must(await supabase.from('product_line_media').update({ etsy_image_id: null }).eq('shop_id', shopId).eq('etsy_image_id', imageId))
+}
+
+/** See data.local.ts's setProductLineEtsy. */
+export async function setProductLineEtsy(shopId: string, lineId: string, patch: ProductLineEtsyPatch): Promise<void> {
+  const row: Record<string, unknown> = {}
+  for (const k of ['etsy_listing_id', 'etsy_state', 'etsy_last_synced_at'] as const) if (k in patch) row[k] = patch[k] ?? null
+  if ('etsy_inventory_seen' in patch) row.etsy_inventory_seen = patch.etsy_inventory_seen == null ? null : JSON.stringify(patch.etsy_inventory_seen)
+  if (!Object.keys(row).length) return
+  must(await supabase.from('product_lines').update({ ...row, updated_at: listingNow() }).eq('id', lineId).eq('shop_id', shopId))
+}
+
+/** See data.local.ts's saveLineMember. */
+export async function saveLineMember(shopId: string, lineId: string, m: LineMemberInput): Promise<string> {
+  const a1 = String(m.axis1_value ?? '').trim()
+  const sku = String(m.sku ?? '').trim()
+  if (!a1) throw new Error('A member needs a value for the first variation, e.g. Maui.')
+  if (!sku) throw new Error('A member needs a sku.')
+  const row = {
+    product_id: m.product_id,
+    batch_label: cleanLabel(m.batch_label ?? null),
+    axis1_value: a1,
+    axis2_value: (m.axis2_value ?? '').trim() || null,
+    sku,
+    photo_path: (m.photo_path ?? '').trim() || null,
+  }
+  if (m.id) {
+    must(await supabase.from('product_line_members').update(row).eq('id', m.id).eq('line_id', lineId).eq('shop_id', shopId))
+    return m.id
+  }
+  const made = must(await supabase.from('product_line_members').insert({ shop_id: shopId, line_id: lineId, ...row }).select('id').single()) as { id: string }
+  return made.id
+}
+
+/** See data.local.ts's detachLineMember. */
+export async function detachLineMember(shopId: string, lineId: string, memberId: string): Promise<void> {
+  must(await supabase.from('product_line_members').delete().eq('id', memberId).eq('line_id', lineId).eq('shop_id', shopId))
+}
+
+/** See data.local.ts's logLineEvent. */
+export async function logLineEvent(shopId: string, lineId: string, ev: { tool: string; listingId?: string | null; result: string; detail?: string | null }): Promise<void> {
+  must(await supabase.from('product_line_events').insert({ shop_id: shopId, line_id: lineId, tool: ev.tool, listing_id: ev.listingId ?? null, result: ev.result, detail: ev.detail ?? null }))
+}
+
+/** See data.local.ts's listLineEvents. */
+export async function listLineEvents(shopId: string, lineId: string, limit = 50): Promise<ProductEventRow[]> {
+  return (must(
+    await supabase.from('product_line_events').select('id, at, tool, listing_id, result, detail').eq('shop_id', shopId).eq('line_id', lineId).order('at', { ascending: false }).limit(limit),
+  ) ?? []) as ProductEventRow[]
 }

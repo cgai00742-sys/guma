@@ -2287,3 +2287,216 @@ export function profilesFrom(kind: 'shipping' | 'readiness' | 'returns', results
     return { id: String(x.return_policy_id), title: x.accepts_exchanges ? `${window}, exchanges` : window, detail: x.accepts_returns ? 'returns accepted' : undefined }
   })
 }
+
+/* ------------------------------------------------------------------ *
+ * Product lines: one Etsy listing, many Shelf products (CG, 19 Dec 2026)
+ * ------------------------------------------------------------------ */
+
+export interface LineMediaRow {
+  id: string
+  kind: ProductMediaKind
+  path: string
+  sort: number
+  /** Set once the file is on the listing. */
+  etsy_image_id: string | null
+}
+
+/** One choice a buyer can pick: a Shelf product, or one batch label of it. */
+export interface LineMember {
+  id: string
+  product_id: string
+  product_name: string
+  /** Only the batches with this label count as this member's stock. */
+  batch_label: string | null
+  axis1_value: string
+  axis2_value: string | null
+  sku: string
+  photo_path: string | null
+  units_left: number
+  price: number | null
+  price_basis: unknown | null
+  has_magnets: boolean
+  uses_copernicus: boolean
+  /** The product's parcel, for a line on calculated shipping. */
+  weight_packed_g: number | null
+  package_l_mm: number | null
+  package_w_mm: number | null
+  package_h_mm: number | null
+}
+
+export interface ProductLine {
+  id: string
+  name: string
+  scale: string | null
+  format: string | null
+  series_id: string | null
+  listing_title: string | null
+  description_md: string | null
+  tags: string[]
+  when_made: string | null
+  etsy_taxonomy_id: string | null
+  etsy_shipping_profile_id: string | null
+  etsy_readiness_state_id: string | null
+  etsy_return_policy_id: string | null
+  etsy_listing_id: string | null
+  etsy_state: EtsyState
+  etsy_last_synced_at: string | null
+  /** The inventory as Guma last sent or adopted it (normalised), or null. */
+  etsy_inventory_seen: unknown | null
+  axis1_name: string
+  axis2_name: string | null
+  /** Etsy property per variation: 200 Primary color, 52047899002 Secondary color, 513/514/516 custom. */
+  axis1_property_id: number
+  axis2_property_id: number
+  photo_axis: 1 | 2 | null
+  archived: boolean
+  created_at: string
+  updated_at: string | null
+  media: LineMediaRow[]
+  members: LineMember[]
+}
+
+export interface ProductLinePatch {
+  name?: string
+  scale?: string | null
+  format?: string | null
+  series_id?: string | null
+  listing_title?: string | null
+  description_md?: string | null
+  tags?: string[]
+  when_made?: string | null
+  etsy_taxonomy_id?: string | null
+  etsy_shipping_profile_id?: string | null
+  etsy_readiness_state_id?: string | null
+  etsy_return_policy_id?: string | null
+  axis1_name?: string
+  axis2_name?: string | null
+  axis1_property_id?: number
+  axis2_property_id?: number
+  photo_axis?: 1 | 2 | null
+  archived?: boolean
+}
+
+export const LINE_PATCH_FIELDS = [
+  'name', 'scale', 'format', 'series_id', 'listing_title', 'description_md', 'tags', 'when_made', 'etsy_taxonomy_id',
+  'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'axis1_name', 'axis2_name', 'axis1_property_id', 'axis2_property_id', 'photo_axis', 'archived',
+] as const satisfies readonly (keyof ProductLinePatch)[]
+
+export interface ProductLineEtsyPatch {
+  etsy_listing_id?: string | null
+  etsy_state?: EtsyState
+  etsy_last_synced_at?: string | null
+  etsy_inventory_seen?: unknown | null
+}
+
+export interface LineMemberInput {
+  /** Leave out to add; give it to change one. */
+  id?: string
+  product_id: string
+  batch_label?: string | null
+  axis1_value: string
+  axis2_value?: string | null
+  sku: string
+  photo_path?: string | null
+}
+
+/** The Etsy properties a line's variation can be (checked against taxonomy 1075, 19 Dec 2026). */
+export const ETSY_VARIATION_PROPERTIES = new Map<number, string>([
+  [200, 'Primary color'],
+  [52047899002, 'Secondary color'],
+  [513, 'custom'],
+  [514, 'custom'],
+  [516, 'custom'],
+])
+
+/** A patch as column values (booleans per backend, tags as JSON). */
+export function linePatchColumns(p: ProductLinePatch, asBool: (b: boolean) => unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const k of LINE_PATCH_FIELDS) {
+    if (!(k in p)) continue
+    const v = (p as Record<string, unknown>)[k]
+    if (k === 'name' || k === 'axis1_name') {
+      const s = String(v ?? '').trim()
+      if (!s) throw new Error(k === 'name' ? 'A product line needs a name.' : 'The first variation needs a name, e.g. Color.')
+      out[k] = s
+    } else if (k === 'tags') out.tags = JSON.stringify((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))
+    else if (k === 'archived') out.archived = asBool(!!v)
+    else if (k === 'axis1_property_id' || k === 'axis2_property_id') {
+      const n = Number(v)
+      if (!ETSY_VARIATION_PROPERTIES.has(n)) throw new Error(`${k} is one of ${[...ETSY_VARIATION_PROPERTIES.keys()].map((x) => `${x} (${ETSY_VARIATION_PROPERTIES.get(x)})`).join(', ')}.`)
+      out[k] = n
+    } else if (k === 'photo_axis') {
+      if (v !== null && v !== undefined && v !== 1 && v !== 2) throw new Error('photo_axis is 1, 2 or null.')
+      out.photo_axis = v ?? null
+    } else out[k] = strOrNull(v)
+  }
+  return out
+}
+
+export function lineFromRow(r: Record<string, any>, media: LineMediaRow[], members: LineMember[]): ProductLine {
+  let seen: unknown = null
+  if (r.etsy_inventory_seen) {
+    try {
+      seen = typeof r.etsy_inventory_seen === 'string' ? JSON.parse(r.etsy_inventory_seen) : r.etsy_inventory_seen
+    } catch {
+      seen = null
+    }
+  }
+  const axis = r.photo_axis == null ? null : Number(r.photo_axis)
+  return {
+    id: String(r.id),
+    name: String(r.name ?? ''),
+    scale: strOrNull(r.scale),
+    format: strOrNull(r.format),
+    series_id: strOrNull(r.series_id),
+    listing_title: strOrNull(r.listing_title),
+    description_md: r.description_md ?? null,
+    tags: parseJsonList<string>(r.tags).map(String),
+    when_made: strOrNull(r.when_made),
+    etsy_taxonomy_id: strOrNull(r.etsy_taxonomy_id),
+    etsy_shipping_profile_id: strOrNull(r.etsy_shipping_profile_id),
+    etsy_readiness_state_id: strOrNull(r.etsy_readiness_state_id),
+    etsy_return_policy_id: strOrNull(r.etsy_return_policy_id),
+    etsy_listing_id: strOrNull(r.etsy_listing_id),
+    etsy_state: (r.etsy_state ?? 'none') as EtsyState,
+    etsy_last_synced_at: strOrNull(r.etsy_last_synced_at),
+    etsy_inventory_seen: seen,
+    axis1_name: String(r.axis1_name ?? 'Color'),
+    axis2_name: strOrNull(r.axis2_name),
+    axis1_property_id: Number(r.axis1_property_id ?? 513),
+    axis2_property_id: Number(r.axis2_property_id ?? 514),
+    photo_axis: axis === 1 || axis === 2 ? axis : null,
+    archived: r.archived === true || Number(r.archived) === 1,
+    created_at: String(r.created_at ?? ''),
+    updated_at: strOrNull(r.updated_at),
+    media: [...media].sort((a, b) => (a.kind === b.kind ? a.sort - b.sort : a.kind.localeCompare(b.kind))),
+    members,
+  }
+}
+
+/** A member row joined to its product and stock. */
+export function memberFromRow(
+  r: Record<string, any>,
+  product: Pick<ProductListing, 'name' | 'price' | 'price_basis' | 'has_magnets' | 'uses_copernicus' | 'weight_packed_g' | 'package_l_mm' | 'package_w_mm' | 'package_h_mm'>,
+  unitsLeft: number,
+): LineMember {
+  return {
+    id: String(r.id),
+    product_id: String(r.product_id),
+    product_name: product.name,
+    batch_label: strOrNull(r.batch_label),
+    axis1_value: String(r.axis1_value),
+    axis2_value: strOrNull(r.axis2_value),
+    sku: String(r.sku),
+    photo_path: strOrNull(r.photo_path),
+    units_left: Math.max(0, Number(unitsLeft) || 0),
+    price: product.price,
+    price_basis: product.price_basis,
+    has_magnets: product.has_magnets,
+    uses_copernicus: product.uses_copernicus,
+    weight_packed_g: product.weight_packed_g,
+    package_l_mm: product.package_l_mm,
+    package_w_mm: product.package_w_mm,
+    package_h_mm: product.package_h_mm,
+  }
+}

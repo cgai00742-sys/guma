@@ -55,6 +55,8 @@ import { createEtsyClient, type ClientDeps, type EtsyClient } from '../etsy/clie
 import { keychainStore } from '../etsy/keychain.node'
 import { imageSize, videoSeconds } from '../etsy/media'
 import * as etsy from '../etsy/listings'
+import * as etsyLines from '../etsy/lines'
+import { inventoryBody, lineProblems, lineRequiredBlocks, photoLinkProblems, suggestSku } from '../lineListing'
 import { productMargin } from '../productPrice'
 import {
   DEFAULT_TEXTS,
@@ -94,7 +96,9 @@ export const writeRefusals = [
   { what: 'delete a project, payment, run, part or work entry', why: 'irreversible' },
   { what: 'approve a print from the Print Inbox, or say how one came off', why: 'a person inspects the print' },
   { what: 'publish an Etsy listing (set it active)', why: 'a person approves the listing' },
-  { what: 'delete an Etsy listing, or anything on Etsy', why: 'irreversible' },
+  { what: 'delete an Etsy listing', why: 'irreversible' },
+  { what: 'remove an Etsy image without confirm: true, or the last image of a listing', why: 'a person approves the listing' },
+  { what: 'change whether a listing is published while syncing a product line', why: 'a person approves the listing' },
 ] as const
 
 const str = (d: string) => ({ type: 'string', description: d })
@@ -708,7 +712,7 @@ export function buildTools(): ToolDef[] {
 /** Read-only mode drops every writing tool rather than leaving them listed
  *  and failing — a tool a model can see is a tool it will try. */
 export function toolsFor(mode: 'read' | 'write'): ToolDef[] {
-  const all = [...buildTools(), ...catalogTools()]
+  const all = [...buildTools(), ...catalogTools(), ...lineTools()]
   return mode === 'write' ? all : all.filter((t) => !t.writes)
 }
 
@@ -829,6 +833,35 @@ const PRODUCT_PROPS = {
   status: { type: 'string', enum: ['draft', 'ready', 'retired'], description: 'Guma\'s own status for the product. "listed" is set by Etsy, not here.' },
 }
 
+/** guma_product_price's work, shared with guma_line_price. */
+async function priceCheck(ctx: ShopContext, productId: string) {
+  const p = await local.loadProductListing(ctx.shop.id, productId)
+  if (p.price == null) throw new Error('No price on this product yet. The person sets it on the product page in Guma (Shelf → the product → Etsy listing → Price).')
+  const texts = (await local.loadListingTexts(ctx.shop.id)) as Record<string, unknown> | null
+  const channels = (await local.listChannels(ctx.shop.id)).filter((c) => !c.archived)
+  const row = channels.find((c) => c.id === texts?.etsy_channel_id) ?? channels.find((c) => c.name.toLowerCase() === 'etsy') ?? null
+  const shelf = (await local.listShelf(ctx.shop.id)).find((x) => x.id === p.id)
+  const m = productMargin({
+    price: p.price,
+    inputs: p,
+    rates: toRateSet(ctx.rateCard, ctx.shop),
+    material: ctx.materials.find((x) => x.id === p.material_id) ?? null,
+    printer: ctx.printers.find((x) => x.id === p.printer_id) ?? null,
+    channel: row ? { id: row.id, name: row.name, feePct: Number(row.fee_pct), feeFlat: Number(row.fee_flat) } : null,
+    shelfUnitCost: shelf?.batches[0]?.unit_cost ?? null,
+  })
+  await local.setProductEtsy(ctx.shop.id, p.id, { price_basis: m })
+  await local.logProductEvent(ctx.shop.id, p.id, { tool: 'guma_product_price', result: m.below_cost ? 'below cost' : 'ok', detail: `price ${m.price}, cost ${m.cost_per_piece}, Etsy ${m.fee}, keeps ${m.kept}, margin ${m.margin}` })
+  return {
+    ...m,
+    note: m.below_cost
+      ? 'This price is below what one piece costs. The person may keep it on purpose; say so plainly rather than changing it.'
+      : m.missing_costs.length
+        ? `Some costs are not on file (${m.missing_costs.join(', ')}), so the cost is understated and the margin overstated.`
+        : null,
+  }
+}
+
 export function catalogTools(): ToolDef[] {
   return [
     {
@@ -918,33 +951,7 @@ export function catalogTools(): ToolDef[] {
         'The margin check for a product\'s price. The person sets the price in the Guma app; this runs Guma\'s engine on the product\'s grams, print hours and finishing hours to cost ONE piece (material at cost, power, wear, overhead, failed-plate allowance, hands-on time), takes Etsy\'s cut from the shop\'s Etsy sales channel, and returns every line with its basis, what the shop keeps, and the margin, flagging a price below cost. Stores the result on the product as price_basis. Shipping is not in it: the buyer pays that through Etsy\'s shipping profile. Report the figures as returned; never compute or suggest a different price yourself.',
       inputSchema: obj({ product_id: str('From guma_products_list.') }, ['product_id']),
       writes: true,
-      handler: async (a, ctx) => {
-        const p = await local.loadProductListing(ctx.shop.id, String(a.product_id))
-        if (p.price == null) throw new Error('No price on this product yet. The person sets it on the product page in Guma (Shelf → the product → Etsy listing → Price).')
-        const texts = (await local.loadListingTexts(ctx.shop.id)) as Record<string, unknown> | null
-        const channels = (await local.listChannels(ctx.shop.id)).filter((c) => !c.archived)
-        const row = channels.find((c) => c.id === texts?.etsy_channel_id) ?? channels.find((c) => c.name.toLowerCase() === 'etsy') ?? null
-        const shelf = (await local.listShelf(ctx.shop.id)).find((x) => x.id === p.id)
-        const m = productMargin({
-          price: p.price,
-          inputs: p,
-          rates: toRateSet(ctx.rateCard, ctx.shop),
-          material: ctx.materials.find((x) => x.id === p.material_id) ?? null,
-          printer: ctx.printers.find((x) => x.id === p.printer_id) ?? null,
-          channel: row ? { id: row.id, name: row.name, feePct: Number(row.fee_pct), feeFlat: Number(row.fee_flat) } : null,
-          shelfUnitCost: shelf?.batches[0]?.unit_cost ?? null,
-        })
-        await local.setProductEtsy(ctx.shop.id, p.id, { price_basis: m })
-        await local.logProductEvent(ctx.shop.id, p.id, { tool: 'guma_product_price', result: m.below_cost ? 'below cost' : 'ok', detail: `price ${m.price}, cost ${m.cost_per_piece}, Etsy ${m.fee}, keeps ${m.kept}, margin ${m.margin}` })
-        return {
-          ...m,
-          note: m.below_cost
-            ? 'This price is below what one piece costs. The person may keep it on purpose; say so plainly rather than changing it.'
-            : m.missing_costs.length
-              ? `Some costs are not on file (${m.missing_costs.join(', ')}), so the cost is understated and the margin overstated.`
-              : null,
-        }
-      },
+      handler: async (a, ctx) => priceCheck(ctx, String(a.product_id)),
     },
     {
       name: 'guma_etsy_status',
@@ -1012,3 +1019,273 @@ export function catalogTools(): ToolDef[] {
   ]
 }
 void DEFAULT_TEXTS
+
+
+/* ------------------------------------------------------------------ *
+ * Product lines: one Etsy listing, many Shelf products (CG, 19 Dec 2026)
+ * ------------------------------------------------------------------ */
+
+function lineDeps(ctx: ShopContext): etsyLines.LineDeps {
+  return { client: etsyClient(ctx.shop.id), data: local, shopId: ctx.shop.id }
+}
+
+/** A line as a model should see it: members, the offering grid, what stops it. */
+async function lineView(ctx: ShopContext, lineId: string) {
+  const line = await local.loadProductLine(ctx.shop.id, lineId)
+  const t = mergeTexts((await local.loadListingTexts(ctx.shop.id)) as never)
+  const conn = await local.loadEtsyConnection(ctx.shop.id)
+  const shipping = shippingProfileInfo(line.etsy_shipping_profile_id, conn?.shipping_profiles)
+  const blocks = lineRequiredBlocks(line, t)
+  const problems = lineProblems(line, t, shipping)
+  const grid = inventoryBody(line, line.etsy_readiness_state_id ? Number(line.etsy_readiness_state_id) : null, null)
+  return {
+    ...line,
+    etsy_inventory_seen: line.etsy_inventory_seen ? 'remembered (used to notice edits made on Etsy)' : null,
+    variations: [line.axis1_name, line.axis2_name].filter(Boolean),
+    matrix: grid.products.map((p) => ({
+      choice: p.property_values.map((v) => `${v.property_name}: ${v.values[0]}`).join(', '),
+      sku: p.sku || null,
+      price: p.offerings[0]!.price,
+      quantity: p.offerings[0]!.quantity,
+      enabled: p.offerings[0]!.is_enabled,
+      member: p.sku ? true : 'no member: sent disabled',
+    })),
+    required_blocks: blocks.map((b) => ({ label: b.label, text: b.text || null })),
+    missing_blocks: blockProblems(line.description_md, blocks),
+    problems,
+    ready_for_etsy: problems.length === 0,
+    activity: await local.listLineEvents(ctx.shop.id, line.id, 20),
+  }
+}
+
+const LINE_PROPS = {
+  line_id: str('Leave out to create a line. From guma_lines_list to change one.'),
+  from_product_id: str(
+    'Create the line from a product that already has its own Etsy listing: copies its title, description, tags, profiles and photos, and moves the listing id to the line (no new listing is made). Only when creating.',
+  ),
+  name: str('One line per island, e.g. "Maui – hang + magnet". Required for a new line.'),
+  scale: str('e.g. 1:465k, when every choice shares one. With a Size variation, each member\'s Size value carries it.'),
+  format: str('e.g. hang + magnet'),
+  series_id: str('From guma_list_series.'),
+  listing_title: str('Etsy title: up to 140 characters; %, :, & and + at most once each.'),
+  description_md: str('The whole Etsy description. It must carry every required block of every member: see guma_line_get.'),
+  tags: { type: 'array', items: { type: 'string' }, description: 'Up to 13, each up to 20 characters.' },
+  etsy_taxonomy_id: str('From guma_etsy_taxonomy_search.'),
+  etsy_shipping_profile_id: str('From guma_etsy_status.'),
+  etsy_readiness_state_id: str('From guma_etsy_status.'),
+  etsy_return_policy_id: str('From guma_etsy_status.'),
+  axis1_name: str('The first variation buyers pick. Default "Color".'),
+  axis2_name: str('The second variation, or "" for none. Default "Size". Leave it out ("") while the island comes in one size: a one-option dropdown only adds a click.'),
+  axis1_property_id: num('The Etsy property of the first variation: 200 = Etsy\'s own Primary color (shows in Etsy\'s colour filter; values must be Etsy colour names such as Green, Blue), 52047899002 = Secondary color, 513 = custom (default).'),
+  axis2_property_id: num('The Etsy property of the second variation: 514 = custom (default), or 200 / 52047899002 as above.'),
+  photo_etsy_image_ids: {
+    type: 'array',
+    items: { type: ['string', 'null'] },
+    description: 'With photos: the listing_image_id each photo already has on the line\'s Etsy listing, in the same order (null for one not on Etsy yet). The sync then links those instead of uploading copies.',
+  },
+  photo_axis: num('Which variation the members\' linked photos follow: 1 or 2. Etsy links photos to one variation only.'),
+  photos: { type: 'array', items: { type: 'string' }, description: `Absolute paths, in order, first is the hero. At most ${20} (Etsy's limit). Replaces the list; a photo already on Etsy keeps its image id.` },
+  videos: { type: 'array', items: { type: 'string' }, description: 'Up to 2 absolute paths, trimmed already. Replaces the list.' },
+}
+
+export function lineTools(): ToolDef[] {
+  return [
+    {
+      name: 'guma_lines_list',
+      description: 'Product lines: one Etsy listing each, where the buyer picks a variation (e.g. Color and Size; one line per island, so each island keeps its own title and tags in Etsy search) and each choice is a Shelf product. Name, members, stock and Etsy state.',
+      inputSchema: obj({}),
+      handler: async (_a, ctx) =>
+        (await local.listProductLines(ctx.shop.id)).map((l) => ({
+          line_id: l.id,
+          name: l.name,
+          variations: [l.axis1_name, l.axis2_name].filter(Boolean),
+          members: l.members.map((m) => ({ choice: [m.axis1_value, m.axis2_value].filter(Boolean).join(' / '), sku: m.sku, units_left: m.units_left, price: m.price })),
+          etsy_listing_id: l.etsy_listing_id,
+          etsy_state: l.etsy_state,
+        })),
+    },
+    {
+      name: 'guma_line_get',
+      description:
+        'One product line in full: its listing fields and photos, every member (product, stock, price, sku, linked photo), the whole variation matrix as Etsy will get it (a combination no member stands for goes in disabled), the required text blocks (the union of the members\': magnets on any member adds the magnet warning), what still stops a sync, and the activity log.',
+      inputSchema: obj({ line_id: str('From guma_lines_list.') }, ['line_id']),
+      handler: async (a, ctx) => lineView(ctx, String(a.line_id)),
+    },
+    {
+      name: 'guma_line_upsert',
+      description:
+        'Create a product line, or change one: listing words, profiles, variation names, which variation photos follow, and the photo list. from_product_id turns a product with its own listing into a line that keeps that listing. Takes no price: each member\'s price is its product\'s, set by the person in Guma.',
+      inputSchema: obj(LINE_PROPS),
+      writes: true,
+      handler: async (a, ctx) => {
+        const shop = ctx.shop.id
+        const problems: string[] = []
+        if ('tags' in a) problems.push(...tagProblems(parseTags(a.tags)))
+        if ('listing_title' in a && a.listing_title != null) problems.push(...titleProblems(String(a.listing_title)))
+        if ('photos' in a && Array.isArray(a.photos) && a.photos.length > 20) problems.push(`${a.photos.length} photos; an Etsy listing holds 20.`)
+        for (const path of [...(Array.isArray(a.photos) ? a.photos : []), ...(Array.isArray(a.videos) ? a.videos : [])])
+          if (!(await nodeFiles.facts(String(path))).exists) problems.push(`not found: ${path}`)
+        if (a.from_product_id && a.line_id) problems.push('from_product_id is only for creating a line.')
+        if (problems.length) throw new Error(`Nothing saved:\n- ${problems.join('\n- ')}`)
+        const patch: Record<string, unknown> = {}
+        for (const k of ['name', 'scale', 'format', 'series_id', 'listing_title', 'description_md', 'etsy_taxonomy_id', 'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'axis1_name'])
+          if (k in a) patch[k] = a[k]
+        if ('axis2_name' in a) patch.axis2_name = String(a.axis2_name ?? '').trim() || null
+        for (const k of ['axis1_property_id', 'axis2_property_id']) if (k in a) patch[k] = Number(a[k])
+        if ('photo_axis' in a) patch.photo_axis = a.photo_axis == null ? null : Number(a.photo_axis)
+        if ('tags' in a) patch.tags = parseTags(a.tags)
+        let lineId = a.line_id ? String(a.line_id) : null
+        if (a.from_product_id) {
+          const p = await local.loadProductListing(shop, String(a.from_product_id))
+          const taken = await local.linesOfProduct(shop, p.id)
+          if (taken.length) throw new Error(`That product is already in the line "${taken[0]!.name}".`)
+          const base = {
+            name: p.name,
+            series_id: p.series_id,
+            listing_title: p.listing_title,
+            description_md: p.description_md,
+            tags: p.tags,
+            when_made: p.when_made,
+            etsy_taxonomy_id: p.etsy_taxonomy_id,
+            etsy_shipping_profile_id: p.etsy_shipping_profile_id,
+            etsy_readiness_state_id: p.etsy_readiness_state_id,
+            etsy_return_policy_id: p.etsy_return_policy_id,
+          }
+          lineId = await local.saveProductLine(shop, null, { ...base, ...patch } as never)
+          if (!('photos' in a) && !('videos' in a)) await local.setProductLineMedia(shop, lineId, p.media.filter((m) => m.kind !== 'handout').map((m) => ({ kind: m.kind, path: m.path })))
+          if (p.etsy_listing_id) {
+            // The listing moves to the line; the product no longer has one of its own.
+            await local.setProductEtsy(shop, p.id, { etsy_listing_id: null, etsy_state: 'none' })
+            await local.setProductLineEtsy(shop, lineId, { etsy_listing_id: p.etsy_listing_id, etsy_state: p.etsy_state, etsy_last_synced_at: p.etsy_last_synced_at })
+            await local.logProductEvent(shop, p.id, { tool: 'guma_line_upsert', listingId: p.etsy_listing_id, result: 'ok', detail: `listing moved to product line ${lineId}` })
+          }
+          await local.logLineEvent(shop, lineId, { tool: 'guma_line_upsert', listingId: p.etsy_listing_id, result: 'ok', detail: `line made from product ${p.id} (${p.name})` })
+        } else {
+          lineId = await local.saveProductLine(shop, lineId, patch as never)
+        }
+        if ('photos' in a || 'videos' in a) {
+          const current = (await local.loadProductLine(shop, lineId)).media
+          const list = (v: unknown, kind: ProductMediaKind) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => ({ kind, path: String(x) }))
+          const keep = (kind: ProductMediaKind) => current.filter((m) => m.kind === kind).map((m) => ({ kind, path: m.path }))
+          await local.setProductLineMedia(shop, lineId, [...('photos' in a ? list(a.photos, 'photo') : keep('photo')), ...('videos' in a ? list(a.videos, 'video') : keep('video'))])
+        }
+        if (Array.isArray(a.photo_etsy_image_ids)) {
+          const photos = (await local.loadProductLine(shop, lineId)).media.filter((m) => m.kind === 'photo')
+          if (a.photo_etsy_image_ids.length !== photos.length)
+            throw new Error(`photo_etsy_image_ids has ${a.photo_etsy_image_ids.length} entries for ${photos.length} photos.`)
+          for (const [i, id] of (a.photo_etsy_image_ids as unknown[]).entries())
+            if (id != null && String(id).trim()) await local.setLineMediaImageId(shop, lineId, photos[i]!.path, String(id).trim())
+          await local.logLineEvent(shop, lineId, { tool: 'guma_line_upsert', result: 'ok', detail: `photo image ids set: ${(a.photo_etsy_image_ids as unknown[]).map((x) => x ?? '-').join(', ')}` })
+        }
+        return lineView(ctx, lineId)
+      },
+    },
+    {
+      name: 'guma_line_add_member',
+      description:
+        'Put a Shelf product in a line as one choice, e.g. Color "Forest green", Size "1:465k – 6.3 in". batch_label limits its stock to the Shelf batches with that label (e.g. "Green"), so colours that are only labels on one product need no split. sku is generated when left out (e.g. MAUI-GRE-465). photo_path links one of the line\'s photos to the choice. member_id changes an existing member instead.',
+      inputSchema: obj(
+        {
+          line_id: str(''),
+          member_id: str('To change a member rather than add one.'),
+          product_id: str('From guma_products_list.'),
+          batch_label: str('Only batches with this Shelf label count as its stock. Leave out for the whole product.'),
+          axis1_value: str('e.g. Maui'),
+          axis2_value: str('e.g. Forest green. Needed when the line has a second variation.'),
+          sku: str('Stable and unique; generated from the line\'s scale and the values when left out.'),
+          photo_path: str('One of the line\'s photo paths.'),
+        },
+        ['line_id', 'product_id', 'axis1_value'],
+      ),
+      writes: true,
+      handler: async (a, ctx) => {
+        const shop = ctx.shop.id
+        const line = await local.loadProductLine(shop, String(a.line_id))
+        const prefix = (line.name.normalize('NFKD').replace(/[^A-Za-z ]/g, '').trim().split(/\s+/)[0] ?? 'GUMA').slice(0, 4).toUpperCase()
+        const sku = a.sku ? String(a.sku) : suggestSku(prefix || 'GUMA', String(a.axis1_value), a.axis2_value ? String(a.axis2_value) : null)
+        if (a.photo_path && !line.media.some((m) => m.kind === 'photo' && m.path === String(a.photo_path)))
+          throw new Error(`${a.photo_path} is not one of the line's photos. Add it with guma_line_upsert first.`)
+        const id = await local.saveLineMember(shop, line.id, {
+          id: a.member_id ? String(a.member_id) : undefined,
+          product_id: String(a.product_id),
+          batch_label: a.batch_label ? String(a.batch_label) : null,
+          axis1_value: String(a.axis1_value),
+          axis2_value: a.axis2_value ? String(a.axis2_value) : null,
+          sku,
+          photo_path: a.photo_path ? String(a.photo_path) : null,
+        })
+        await local.logLineEvent(shop, line.id, { tool: 'guma_line_add_member', result: 'ok', detail: `${a.axis1_value}${a.axis2_value ? ` / ${a.axis2_value}` : ''} = product ${a.product_id}${a.batch_label ? ` (label ${a.batch_label})` : ''}, sku ${sku}` })
+        const view = await lineView(ctx, line.id)
+        return { member_id: id, sku, photo_problems: photoLinkProblems(await local.loadProductLine(shop, line.id)), line: view }
+      },
+    },
+    {
+      name: 'guma_line_remove_member',
+      description:
+        'Take a member out of a line, in Guma only. The Shelf product stays as it is. On Etsy the choice disappears at the next guma_etsy_line_sync (to keep it but stop selling, leave it in at 0 stock: it is sent disabled).',
+      inputSchema: obj({ line_id: str(''), member_id: str('From guma_line_get.') }, ['line_id', 'member_id']),
+      writes: true,
+      handler: async (a, ctx) => {
+        const line = await local.loadProductLine(ctx.shop.id, String(a.line_id))
+        const m = line.members.find((x) => x.id === String(a.member_id))
+        if (!m) throw new Error('No such member in this line.')
+        await local.detachLineMember(ctx.shop.id, line.id, m.id)
+        await local.logLineEvent(ctx.shop.id, line.id, { tool: 'guma_line_remove_member', result: 'ok', detail: `${m.axis1_value}${m.axis2_value ? ` / ${m.axis2_value}` : ''} (${m.sku}) taken out` })
+        return lineView(ctx, line.id)
+      },
+    },
+    {
+      name: 'guma_line_price',
+      description:
+        'guma_product_price for every member of a line, as one table: price (the person\'s), cost of one piece, Etsy\'s cut, what is kept, margin. Members sharing a product share its price. A member with no price is listed as such; guma_etsy_line_sync refuses until it has one. Report the figures as returned.',
+      inputSchema: obj({ line_id: str('') }, ['line_id']),
+      writes: true,
+      handler: async (a, ctx) => {
+        const line = await local.loadProductLine(ctx.shop.id, String(a.line_id))
+        const done = new Map<string, Awaited<ReturnType<typeof priceCheck>> | { error: string }>()
+        for (const m of line.members)
+          if (!done.has(m.product_id))
+            done.set(m.product_id, await priceCheck(ctx, m.product_id).catch((e: Error) => ({ error: e.message })))
+        return line.members.map((m) => {
+          const r = done.get(m.product_id)!
+          return 'error' in r
+            ? { choice: [m.axis1_value, m.axis2_value].filter(Boolean).join(' / '), sku: m.sku, product: m.product_name, price: null, problem: r.error }
+            : { choice: [m.axis1_value, m.axis2_value].filter(Boolean).join(' / '), sku: m.sku, product: m.product_name, price: r.price, cost_per_piece: r.cost_per_piece, fee: r.fee, kept: r.kept, margin: r.margin, margin_pct: r.margin_pct, below_cost: r.below_cost, note: r.note }
+        })
+      },
+    },
+    {
+      name: 'guma_etsy_line_sync',
+      description:
+        'Push a product line to its Etsy listing: title, description, tags and profiles; photos not yet on it; then the whole inventory, one offering per member (its price, quantity = its Shelf stock, its sku; a member at 0 stock is disabled, not dropped); then photos linked to options. Reads the listing\'s inventory first and refuses if its variations were changed on Etsy since Guma last synced, unless force_inventory: true. Never publishes or unpublishes: an active listing stays active. A line with no listing gets a DRAFT. dry_run: true shows the full before and after of the listing and every offering, and sends nothing.',
+      inputSchema: obj(
+        {
+          line_id: str(''),
+          dry_run: bool('Show everything that would be sent; send nothing.'),
+          force_inventory: bool('Replace variations that were changed on Etsy. Only after the person has seen the dry run.'),
+          videos: bool('Upload the line\'s videos too (always on a new listing). Default false.'),
+        },
+        ['line_id'],
+      ),
+      writes: true,
+      handler: async (a, ctx) => etsyLines.syncLine(lineDeps(ctx), nodeFiles, String(a.line_id), { dryRun: !!a.dry_run, forceInventory: !!a.force_inventory, videos: !!a.videos }),
+    },
+    {
+      name: 'guma_etsy_remove_images',
+      description:
+        'Remove images from a listing by listing_image_id, e.g. old photos after new ones were uploaded. Needs confirm: true, never removes the last image, and logs every removal. Etsy keeps a copy, so an image removed by mistake can be put back by its id. Never removes a listing.',
+      inputSchema: obj(
+        {
+          line_id: str('The line whose listing it is.'),
+          product_id: str('Or the product, for a single listing.'),
+          listing_image_ids: { type: 'array', items: { type: 'string' }, description: 'From guma_etsy_line_sync dry run (other_images_on_listing) or guma_etsy_get_listing.' },
+          confirm: bool('Must be true.'),
+        },
+        ['listing_image_ids', 'confirm'],
+      ),
+      writes: true,
+      handler: async (a, ctx) =>
+        etsyLines.removeImages(lineDeps(ctx), { lineId: a.line_id ? String(a.line_id) : undefined, productId: a.product_id ? String(a.product_id) : undefined }, (a.listing_image_ids ?? []).map(String), a.confirm === true),
+    },
+  ]
+}
