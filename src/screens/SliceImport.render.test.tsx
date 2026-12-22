@@ -885,7 +885,7 @@ describe('what is blocking the stage', () => {
     await renderProject(jobId, ctx)
 
     // A fresh project has not cleared its gate, so there is something to say.
-    const bar = await screen.findByText(/thing(s)? left before/i)
+    const bar = await screen.findByRole('heading', { name: /thing(s)? left before/i })
     expect(bar).toBeDefined()
     const list = bar.closest('.blockbar')?.querySelectorAll('li') ?? []
     expect(list.length).toBeGreaterThan(0)

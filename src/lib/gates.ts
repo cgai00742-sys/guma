@@ -80,7 +80,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'A brief you can re-read in three weeks is the difference between one revision and four.',
       auto: (f) => (f.brief ?? '').trim().length >= 20,
       autoFrom: 'from the project brief',
-      fix: 'Write two lines in the brief at the top of this page.',
+      fix: 'Write two lines in the brief, under What they want.',
     },
     {
       key: 'poc',
@@ -88,7 +88,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'Quotes stall on "waiting to hear back" from an inbox nobody owns.',
       auto: (f) => (f.poc ?? '').trim().length > 0,
       autoFrom: 'from the point of contact',
-      fix: 'Add a point of contact in What they want, above.',
+      fix: 'Add a point of contact in What they want.',
     },
     {
       key: 'needed_by',
@@ -96,7 +96,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'Without one you cannot tell a rush from a routine job, and you will price it as routine.',
       auto: (f) => f.neededBy !== null,
       autoFrom: 'from the delivery window',
-      fix: 'Set a needed-by date in What they want, above.',
+      fix: 'Set a needed-by date in What they want.',
     },
     {
       key: 'quote',
@@ -114,7 +114,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'A quote sitting in draft is not a quote.',
       auto: (f) => f.quoteStatus === 'sent' || f.quoteStatus === 'accepted',
       autoFrom: 'from the quote status',
-      fix: 'Mark the quote sent under Quote and deposit, above.',
+      fix: 'Mark the quote sent under Quote and deposit.',
     },
     {
       key: 'accepted',
@@ -123,7 +123,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       needsNote: true,
       auto: (f) => f.quoteStatus === 'accepted',
       autoFrom: 'from the quote status',
-      fix: 'Mark the quote accepted under Quote and deposit, above, once they have said yes in writing.',
+      fix: 'Mark the quote accepted under Quote and deposit, once they have said yes in writing.',
     },
     {
       key: 'deposit',
@@ -134,7 +134,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       // asked for a deposit at all.
       auto: (f) => f.quoteTotal != null && (f.depositDue <= 0 || f.depositOwed <= 0),
       autoFrom: 'from payments received',
-      fix: 'Record the deposit above, or set the deposit to zero in Shop settings if you are waiving it.',
+      fix: 'Record the deposit, or set the deposit to zero in Shop settings if you are waiving it.',
     },
     {
       key: 'window',
@@ -142,7 +142,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'Every later stage is measured against this. Until it is committed it is a wish, not a promise.',
       auto: (f) => f.windowLocked,
       autoFrom: 'from the delivery window',
-      fix: 'Commit the date under Delivery window, above.',
+      fix: 'Commit the date under Delivery window.',
     },
   ],
   design: [
@@ -165,7 +165,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'A booked slot that collides with another job is how a due date is missed a week early.',
       auto: (f) => f.printerId !== null,
       autoFrom: 'from Machine and material',
-      fix: 'Pick the machine under Machine and material, above.',
+      fix: 'Pick the machine under Machine and material.',
     },
     {
       key: 'material',
@@ -175,7 +175,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       // page. Null (a plain tick) where that check cannot be made.
       auto: (f) => f.schedule?.materialOk ?? null,
       autoFrom: 'from Machine and material',
-      fix: 'Set the material aside under Machine and material, above. If a spool is short, add stock there first, or skip with a reason.',
+      fix: 'Set the material aside under Machine and material. If a spool is short, add stock there first, or skip with a reason.',
     },
     {
       key: 'slot',
@@ -255,7 +255,7 @@ export const GATES: Record<JobPhase, GateItem[]> = {
       why: 'The date every later argument is measured from — a warranty claim, a late payment, a repeat order.',
       auto: (f) => !!f.deliveryOn && !!f.deliveryHow,
       autoFrom: 'from Handover',
-      fix: 'Set the date and how under Handover, above.',
+      fix: 'Set the date and how under Handover.',
     },
     {
       // The Learn step of the loop (CG, 12 Dec 2026, see loop.ts). Last on
@@ -300,13 +300,13 @@ const IN_HOUSE_GATES: Partial<Record<JobPhase, GateItem[]>> = {
       why: 'Filament, machine hours and your own time are the whole cost of this. Unlogged, the job reads as free and the month reads as a mystery.',
       auto: (f) => f.hasActuals,
       autoFrom: 'from the runs and hours',
-      fix: 'Record a run or some hours under What it actually took.',
+      fix: 'Add a plate that printed, or log your hours under What it actually took.',
     },
   ],
   review: [
     {
       key: 'made',
-      label: 'What came out of it is recorded — units on the shelf, or nothing',
+      label: 'What came out of it: on the Shelf, or nothing to sell',
       why: 'A piece that made nothing sellable still cost you, and one that made forty keychains turned that cost into stock. Both are answers. Leaving it blank is how the money just vanishes.',
       // Units on the shelf answer this item by existing. Returning null
       // rather than false when there are none is the difference between
@@ -314,7 +314,7 @@ const IN_HOUSE_GATES: Partial<Record<JobPhase, GateItem[]>> = {
       // real answer, and it stays a tick the person makes by hand.
       auto: (f) => (f.unitsMade > 0 ? true : null),
       autoFrom: 'from the batch on the shelf',
-      fix: 'Put the units on the shelf under What this made, or tick this to say it produced nothing sellable.',
+      fix: 'Send the pieces to the Shelf, or tick this if there is nothing to sell, such as a gift.',
     },
     {
       // The Learn step of the loop for the shop's own work (loop.ts).

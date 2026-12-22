@@ -15,6 +15,9 @@
  * delivered project and finding it collapsed on the one you are building
  * tomorrow. So the scope is part of the key.
  *
+ * Since 22 Dec 2026 the project page remembers only the finished scope: a
+ * live project opens what its next stage waits on (useFolds, Project.tsx).
+ *
  * localStorage can throw (private windows, cleared site data), and a
  * section that cannot remember its state must still open and close. Every
  * read and write is guarded and failure is silent by design.

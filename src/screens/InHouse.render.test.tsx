@@ -193,18 +193,62 @@ describe('the project page for work nobody is paying for', () => {
     await data.setPartStatus(ctx.shop.id, good, ctx.profile.id, 'printed', null)
     const user = userEvent.setup()
     await renderProject(jobId, ctx)
-    const box = await screen.findByRole('region', { name: /where this project is/i })
+    const box = await screen.findByRole('group', { name: /checks for plates and prints/i })
 
     const waiting = within(within(box).getByRole('list', { name: /pieces still waiting/i }))
     expect(waiting.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Hang, first file, failed and not printed again'])
-    const go = () => within(box).getByRole('button', { name: /^move to made/i }) as HTMLButtonElement
-    expect(go().disabled).toBe(true)
 
     await user.click(within(box).getByRole('button', { name: /^skip every piece printed/i }))
     await user.type(within(box).getByLabelText(/why skip it/i), 'Printed from the second file instead')
-    await user.keyboard('{Tab}')
-    await user.click(within(box).getAllByRole('button', { name: /skip/i }).find((b) => b.className.includes('btn'))!)
+    await user.click(within(box).getByRole('button', { name: /^skip it$/i }))
     await waitFor(() => expect(within(box).queryByRole('list', { name: /pieces still waiting/i })).toBeNull())
+    // Its hours logged too, the way forward opens.
+    await data.logWork(ctx.shop.id, jobId, ctx.profile.id, { kind: 'design', hours: 1, workedOn: '2026-12-22', note: null })
+    cleanup()
+    await renderProject(jobId, ctx)
+    await user.click(await screen.findByRole('button', { name: /^move to made/i }))
+    await waitFor(async () =>
+      expect(await currentDb.select('select phase from jobs where id = ?', [jobId])).toEqual([{ phase: 'review' }]),
+    )
+  })
+
+  const fold = (id: string) => document.querySelector(`[data-fold="${id}"]`) as HTMLDetailsElement
+
+  it('opens only what the next stage waits on, and ends on a button that says why it is off (Chach, 22 Dec 2026)', async () => {
+    const { ctx, jobId } = await started()
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    const go = (await screen.findByRole('button', { name: /^move to made/i })) as HTMLButtonElement
+    expect(go.disabled).toBe(true)
+    await waitFor(() => expect(fold('build').open).toBe(true))
+    expect(['brief', 'made-items', 'actuals', 'sofar'].filter((id) => fold(id).open)).toEqual([])
+    // The button is after every section, not above them.
+    for (const id of ['build', 'made-items', 'actuals'])
+      expect(fold(id).compareDocumentPosition(go) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Its clue leads to the section, and opens it when it was shut.
+    const scrolled: Element[] = []
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this)
+    }
+    await user.click(screen.getByRole('button', { name: /^go to what it actually took/i }))
+    await waitFor(() => expect(scrolled).toEqual([fold('actuals')]))
+    expect(fold('actuals').open).toBe(true)
+  })
+
+  it('does not fold a section shut when its last check clears', async () => {
+    const { ctx, data, jobId } = await started()
+    await data.addPart(ctx.shop.id, jobId, ctx.profile.id, { note: null, sliceSectionId: null, dimensionsMm: null, label: 'Hang', qty: 1 } as never)
+    await data.logWork(ctx.shop.id, jobId, ctx.profile.id, { kind: 'design', hours: 1, workedOn: '2026-12-22', note: null })
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    await waitFor(() => expect(fold('build').open).toBe(true))
+    const box = screen.getByRole('group', { name: /checks for plates and prints/i })
+    await user.click(within(box).getByRole('button', { name: /^skip every piece printed/i }))
+    await user.type(within(box).getByLabelText(/why skip it/i), 'Not making it')
+    await user.click(within(box).getByRole('button', { name: /^skip it$/i }))
+    await waitFor(() => expect((screen.getByRole('button', { name: /^move to made/i }) as HTMLButtonElement).disabled).toBe(false))
+    expect(fold('build').open).toBe(true)
   })
 
   it('moves on with one button, and going back needs a reason that is kept', async () => {

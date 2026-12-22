@@ -138,7 +138,6 @@ import {
   gateStatus,
   phaseIndex,
   type Flag,
-  type GateStatus,
   type ResolvedGateItem,
 } from '../lib/gates'
 import { useRowAnchor } from '../lib/rowAnchor'
@@ -163,9 +162,11 @@ import { seriesAncestors, seriesPath } from '../lib/series'
 import {
   canImport,
   canPrint,
+  FOLD_OF,
   hoursKind,
   moneyMode,
   recordFor,
+  sectionsFor,
   stagesBehind,
   workFor,
   type Section,
@@ -206,25 +207,44 @@ const DELIVERY_METHODS = [
 ]
 
 /**
- * Which sections are open on this screen, remembered between visits.
+ * Which sections are open on this screen.
  *
- * One state object rather than a hook per section: the sections are
- * rendered in one component, and eight independent pieces of state that
- * all write the same key would race each other.
+ * On a project still moving, the open ones are those its next stage is
+ * waiting on, and the rest are one click away (Chach, 22 Dec 2026: "have
+ * only the relevant dropdown boxes the user needs to pay attention to be
+ * open so they can check things off as they go"). A section that starts to
+ * need something opens; none shuts by itself, so nothing folds up under the
+ * person working in it. Opening a page, or changing stage, starts afresh.
+ *
+ * A finished project is a record, and remembers how it was left.
+ *
+ * One state object rather than a hook per section: they are rendered in one
+ * component, and separate states writing the same key would race.
  */
-function useFolds(scope: FoldScope) {
-  const [state, setState] = useState<Record<string, boolean>>(() => readFolds(scope))
-  // A project moving from live to done changes what should be open, so the
-  // remembered state is re-read when the scope changes.
-  useEffect(() => setState(readFolds(scope)), [scope])
+function useFolds(scope: FoldScope, visit: string, needed: string[]) {
+  const [done, setDone] = useState<Record<string, boolean>>(() => readFolds('done'))
+  const [live, setLive] = useState<{ visit: string; needed: string[]; open: Record<string, boolean> }>({ visit: '', needed: [], open: {} })
+  const needs = needed.join(' ')
+  useEffect(() => {
+    const now = needs ? needs.split(' ') : []
+    setLive((prev) => {
+      const same = prev.visit === visit
+      const fresh = same ? now.filter((id) => !prev.needed.includes(id)) : now
+      return { visit, needed: now, open: { ...(same ? prev.open : {}), ...Object.fromEntries(fresh.map((id) => [id, true])) } }
+    })
+  }, [visit, needs])
   return {
-    isOpen: (id: string) => state[id] ?? defaultOpen(scope, id),
-    set: (id: string, open: boolean) =>
-      setState((prev) => {
-        const next = { ...prev, [id]: open }
-        writeFolds(scope, next)
-        return next
-      }),
+    // The checklist at the end is what the page leads to, so it starts open.
+    isOpen: (id: string) => (scope === 'done' ? (done[id] ?? defaultOpen('done', id)) : (live.open[id] ?? id === 'gate')),
+    set: (id: string, open: boolean) => {
+      if (scope === 'live') setLive((prev) => ({ ...prev, open: { ...prev.open, [id]: open } }))
+      else
+        setDone((prev) => {
+          const next = { ...prev, [id]: open }
+          writeFolds('done', next)
+          return next
+        })
+    },
   }
 }
 
@@ -244,9 +264,6 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
    *  project, which is the whole reason earlier gates are kept. */
   const [viewPhase, setViewPhase] = useState<JobPhase | null>(null)
   const [backOpen, setBackOpen] = useState(false)
-  // Finished projects open differently from live ones: a delivered project
-  // is a record behind a summary, not a control panel.
-  const fold = useFolds(detail?.phase === 'delivered' ? 'done' : 'live')
 
   const rates = useMemo(() => toRateSet(ctx.rateCard, ctx.shop), [ctx.rateCard, ctx.shop])
   const { money } = useMemo(() => makeMoney(rates.currency, rates.locale), [rates])
@@ -301,6 +318,32 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     const freeze = q.status === 'draft' ? f : null
     return { id: q.id, status: q.status, priced, freeze, total: freeze ? freeze.total : (q.total ?? priced.total) }
   }, [detail, ctx, rates])
+  // The Scheduled checks need the build sheet, stock and the start-by
+  // date, which only this page loads -- so they are made here and handed
+  // to the gate as facts (see ProjectFacts.schedule).
+  const now = useMemo(() => {
+    if (!detail) return null
+    const plan = schedulePlan(detail, stock, rates.failurePct, holds)
+    // Enough material means covered AND set aside: covered alone is a
+    // reading the next project can take the same grams from.
+    const materialOk = plan.material.ok === null ? null : plan.material.ok && plan.material.allSetAside
+    const facts = { ...detail.facts, schedule: { materialOk, slotOk: plan.slotOk } }
+    const gate = gateStatus(detail.phase, detail.gates[detail.phase] ?? {}, facts)
+    const left = gate.items.filter((i) => !i.optional && (!i.checked || i.noteMissing))
+    return { plan, facts, gate, left }
+  }, [detail, stock, holds, rates])
+  /** The sections the next stage is waiting on, by their fold. */
+  const needed = now && detail ? now.left.flatMap((i) => sectionsFor(i.key, detail.phase, detail.facts.kind).slice(0, 1)) : []
+  const unrecordedFiles = detail ? groupSliceFiles(detail.slices, detail.runs).filter((g) => !g.recorded).length : 0
+  // Finished projects open differently from live ones: a delivered project
+  // is a record behind a summary, not a control panel.
+  const fold = useFolds(detail?.phase === 'delivered' ? 'done' : 'live', detail ? `${jobId}:${detail.phase}` : '', [
+    ...new Set([
+      ...needed.map((x) => FOLD_OF[x]),
+      // A plate nobody has said happened or not is waiting on a person too.
+      ...(unrecordedFiles > 0 && detail && canPrint(detail.phase, detail.facts.kind) ? [FOLD_OF.build] : []),
+    ]),
+  ])
   const [payPrefill, setPayPrefill] = useState<{ kind: PaymentKind; amount: number; n: number } | null>(null)
 
   if (error && !detail) {
@@ -317,7 +360,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     )
   }
 
-  if (!detail) {
+  if (!detail || !now) {
     return (
       <div className="wrap" style={{ paddingTop: 24, color: 'var(--txt-3)', fontSize: 12 }}>
         Loading…
@@ -337,16 +380,8 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
   })
 
   const shown = viewPhase ?? detail.phase
-  // The Scheduled checks need the build sheet, stock and the start-by
-  // date, which only this page loads -- so they are made here and handed
-  // to the gate as facts (see ProjectFacts.schedule).
-  const plan = schedulePlan(detail, stock, rates.failurePct, holds)
-  // Enough material means covered AND set aside: covered alone is a
-  // reading the next project can take the same grams from.
-  const materialOk = plan.material.ok === null ? null : plan.material.ok && plan.material.allSetAside
-  const facts = { ...detail.facts, schedule: { materialOk, slotOk: plan.slotOk } }
+  const { plan, facts, gate: liveGate, left } = now
   const mySeriesId = allRows?.find((r) => r.jobId === detail.jobId)?.facts.seriesId ?? null
-  const unrecordedFiles = groupSliceFiles(detail.slices, detail.runs).filter((g) => !g.recorded).length
   // Only client work can be a draft. A draft is a price nobody has agreed
   // to; the shop's own work has neither, and treating it as one hid every
   // in-house project from the board (see 0022_inhouse_live.sql). The data
@@ -354,9 +389,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
   // that creates in-house work can bring the bug back on screen.
   const isDraft = !facts.takenInAt && facts.kind !== 'inhouse'
   const flags = flagsFor(facts, new Date(), money)
-  const gate = gateStatus(shown, detail.gates[shown] ?? {}, facts)
-  const liveGate =
-    shown === detail.phase ? gate : gateStatus(detail.phase, detail.gates[detail.phase] ?? {}, facts)
+  const gate = shown === detail.phase ? liveGate : gateStatus(shown, detail.gates[shown] ?? {}, facts)
 
   async function patch(fields: ProjectFieldsInput) {
     setBusy(true)
@@ -597,6 +630,63 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
   // `inRecord` renders a section inside "The project so far": forced open
   // (its stage dropdown is the thing that folds) and read-only.
   const mm = moneyMode(detail.phase)
+  const secName: Record<Section, string> = {
+    brief: mine ? 'The idea' : 'What they want',
+    money: mm === 'price' ? 'The quote' : mm === 'approve' ? 'Quote and deposit' : 'Money',
+    window: 'Delivery window',
+    machine: 'Machine and material',
+    build: mine ? 'Plates and prints' : 'Build sheet',
+    estimate: 'Estimated build',
+    took: 'What it actually took',
+    handover: 'Handover',
+    made: 'Made',
+    closeout: 'What it came to',
+  }
+  /** Open a section and take the person to it. */
+  function goTo(sec: Section) {
+    fold.set(FOLD_OF[sec], true)
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(`[data-fold="${FOLD_OF[sec]}"]`)
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+      el?.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true })
+    })
+  }
+  const gateRow = (item: ResolvedGateItem) => (
+    <GateRow
+      key={item.key}
+      item={item}
+      skipLabel={mine && item.key === 'printed' ? 'not needed…' : 'skip'}
+      onToggle={(c) => void toggleGate(item, c)}
+      onNote={(t) => void saveGateNote(item, t)}
+      onSkip={(why) => void skipItem(item, why)}
+      extra={
+        item.checked || item.skipped ? null : item.key === 'qc' ? (
+          <QcWaiting detail={detail} onGo={() => fold.set('build', true)} />
+        ) : item.key === 'printed' ? (
+          <PrintWaiting parts={detail.parts} />
+        ) : null
+      }
+    />
+  )
+  // A check sits in the section that settles it, so it is ticked off where
+  // the work is. Only for the stage the project is in: a tick is saved
+  // against the stage on screen.
+  const inPlace = shown === detail.phase
+  const work = workFor(detail.phase, detail.facts.kind)
+  const homeOf = (item: ResolvedGateItem) => sectionsFor(item.key, detail.phase, detail.facts.kind).filter((x) => work.includes(x))
+  const checksIn = (sec: Section, inRecord = false) => {
+    if (inRecord || !inPlace) return null
+    const items = liveGate.items.filter((i) => homeOf(i)[0] === sec)
+    return items.length === 0 ? null : (
+      <div className="gatebox" style={{ marginBottom: 8 }} role="group" aria-label={`Checks for ${secName[sec]}`}>
+        {items.map(gateRow)}
+      </div>
+    )
+  }
+  const leftIn = (sec: Section, inRecord = false) => {
+    const n = inRecord ? 0 : left.filter((i) => homeOf(i)[0] === sec).length
+    return n === 0 ? null : <span className="todo-chip">{n} to do</span>
+  }
   const sectionView: Record<Section, (inRecord: boolean) => React.ReactNode> = {
     brief: (inRecord) => (
       <>
@@ -614,11 +704,13 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           {/* The shop's own work has no "they" -- it starts from an idea
               (CG, 13 Oct: "this is an In-House build and the person
               creating the project is coming from their own ideas"). */}
-          <h4>{mine ? 'The idea' : 'What they want'}</h4>
+          <h4>{secName.brief}</h4>
+          {leftIn('brief', inRecord)}
           <span className={`secstat ${(detail.brief ?? '').trim().length >= 20 ? 'ok' : 'warn'}`}>
             {(detail.brief ?? '').trim() ? 'written down' : mine ? 'not written yet' : 'nothing written down'}
           </span>
         </summary>
+        {checksIn('brief', inRecord)}
         <div className="pane" style={{ marginBottom: 0 }}>
           <div className="fld" style={{ marginBottom: 0 }}>
             <label className="lbl" htmlFor="p-brief">
@@ -688,7 +780,8 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         onToggle={(e) => fold.set('money', e.currentTarget.open)}
       >
         <summary className="sechead">
-          <h4>{mm === 'price' ? 'The quote' : mm === 'approve' ? 'Quote and deposit' : 'Money'}</h4>
+          <h4>{secName.money}</h4>
+          {leftIn('money', inRecord)}
           <span
             className={`secstat ${
               mm === 'payments' && facts.quoteStatus !== null
@@ -709,6 +802,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
               : facts.quoteStatus === null ? 'not priced' : `quote ${facts.quoteStatus}`}
           </span>
         </summary>
+        {checksIn('money', inRecord)}
         <div className="pane" style={{ marginBottom: 0 }}>
           {facts.quoteStatus === null || (detail.quote == null) ? (
             <div style={{ fontSize: 12, color: 'var(--txt-2)' }}>
@@ -869,11 +963,13 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         onToggle={(e) => fold.set('people', e.currentTarget.open)}
       >
         <summary className="sechead">
-          <h4>Delivery window</h4>
+          <h4>{secName.window}</h4>
+          {leftIn('window', inRecord)}
           <span className={`secstat ${facts.windowLocked ? 'ok' : 'warn'}`}>
             {facts.windowLocked ? 'committed' : 'still moveable'}
           </span>
         </summary>
+        {checksIn('window', inRecord)}
         <div className="pane" style={{ marginBottom: 0 }}>
           <div className="grid2">
             <div className="fld">
@@ -939,12 +1035,14 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         onToggle={(e) => fold.set('handover', e.currentTarget.open)}
       >
         <summary className="sechead">
-          <h4>Handover</h4>
+          <h4>{secName.handover}</h4>
+          {leftIn('handover', inRecord)}
           <span className={`secstat ${facts.deliveryOn ? 'ok' : ''}`}>
             {facts.deliveryOn ? `handed over ${facts.deliveryOn}` : 'not yet delivered'}
             {facts.deliveryCost != null && facts.deliveryCost > 0 ? ` · cost you ${money(facts.deliveryCost)}` : ''}
           </span>
         </summary>
+        {checksIn('handover', inRecord)}
         <div className="pane" style={{ marginBottom: 0 }}>
           <div className="grid2">
             <div className="fld">
@@ -1015,7 +1113,8 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         onToggle={(e) => fold.set('build', e.currentTarget.open)}
       >
         <summary className="sechead">
-          <h4>{mine ? 'Plates and prints' : 'Build sheet'}</h4>
+          <h4>{secName.build}</h4>
+          {leftIn('build', inRecord)}
           <span
             className={`secstat ${
               detail.parts.length === 0
@@ -1044,6 +1143,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 (facts.partsReprint > 0 ? ` · ${facts.partsReprint} going back` : '')}
           </span>
         </summary>
+        {checksIn('build', inRecord)}
         <StartByLine detail={detail} locale={rates.locale} />
         <BuildSheet
           ctx={ctx}
@@ -1076,7 +1176,8 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         onToggle={(e) => fold.set('machine', e.currentTarget.open)}
       >
         <summary className="sechead">
-          <h4>Machine and material</h4>
+          <h4>{secName.machine}</h4>
+          {leftIn('machine', inRecord)}
           <span
             className={`secstat ${
               !facts.printerId || plan.material.ok === false ? 'warn' : plan.material.ok ? 'ok' : ''
@@ -1091,6 +1192,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                   : `on ${ctx.printers.find((p) => p.id === facts.printerId)?.name ?? 'a machine'}`}
           </span>
         </summary>
+        {checksIn('machine', inRecord)}
         <div className="pane" style={{ marginBottom: 0 }}>
           <MachineAndMaterial
             ctx={ctx}
@@ -1143,7 +1245,8 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         onToggle={(e) => fold.set('actuals', e.currentTarget.open)}
       >
         <summary className="sechead">
-          <h4>What it actually took</h4>
+          <h4>{secName.took}</h4>
+          {leftIn('took', inRecord)}
           <span
             className={`secstat ${
               unrecordedFiles > 0
@@ -1176,6 +1279,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                     : `real margin ${money(comparison.actualMargin ?? 0)}`}
           </span>
         </summary>
+        {checksIn('took', inRecord)}
         <div className="pane" style={{ marginBottom: 0 }}>
           {/*
             An in-house job has no quote and never will, so "there is
@@ -1225,7 +1329,17 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
       <>
       {/* ---- what it made, for the shop's own work ---- */}
       {detail.facts.kind === 'inhouse' && (
-        <MadeItems ctx={ctx} detail={detail} money={money} onChanged={reload} setError={setError} />
+        <MadeItems
+          ctx={ctx}
+          detail={detail}
+          money={money}
+          onChanged={reload}
+          setError={setError}
+          open={fold.isOpen('made-items')}
+          onToggle={(o) => fold.set('made-items', o)}
+          left={leftIn('made')}
+          checks={checksIn('made')}
+        />
       )}
 
       </>
@@ -1328,16 +1442,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           progresses through the phases"). It still takes plates at any
           stage, until it is archived. */}
       {mine ? (
-        <InHousePhase
-          detail={detail}
-          gate={liveGate}
-          busy={busy}
-          onToggle={(item, c) => void toggleGate(item, c)}
-          onNote={(item, t) => void saveGateNote(item, t)}
-          onSkip={(item, r) => void skipItem(item, r)}
-          onAdvance={() => void advance()}
-          onBack={moveBack}
-        />
+        <InHouseSteps detail={detail} busy={busy} onBack={moveBack} />
       ) : (
       <div className="stepper" style={{ marginTop: 12, opacity: isDraft ? 0.45 : 1 }}>
         {ladder.map((p, i) => {
@@ -1374,6 +1479,27 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           )
         })}
       </div>
+      )}
+
+      {/* Where it stands, in a line. The checks are in their sections and
+          the way forward is at the end of the page. */}
+      {!isDraft && (
+        <div style={{ marginTop: 8, fontSize: 13 }} role="status" aria-label="What is next">
+          {liveGate.next === null ? (
+            mine ? 'Done. Archive it to take it off the board.' : null
+          ) : left.length === 0 ? (
+            <>
+              <b>Ready for {label(liveGate.next)}.</b> The button is at the bottom of the page.
+            </>
+          ) : (
+            <>
+              <b>
+                {left.length} thing{left.length === 1 ? '' : 's'} left before {label(liveGate.next)}.
+              </b>{' '}
+              {needed.length === 0 ? 'Tick them off at the bottom of the page.' : 'What needs you is open below.'}
+            </>
+          )}
+        </div>
       )}
 
       {/* Moving backwards lives HERE, beside the stages, not inside the gate
@@ -1596,7 +1722,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
       ))}
 
       {/* ---- the gate: last, so it is the thing the page ends on ---- */}
-      {detail.phase !== 'delivered' && !mine && (
+      {detail.phase !== 'delivered' && (
         <>
       {/* ---- the gate ---- */}
       <details className="sec fold" style={{ marginTop: 18 }}
@@ -1607,7 +1733,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         <summary className="sechead">
           <h4>
             {label(shown)}
-            {gate.next ? ` — gate to ${label(gate.next)}` : ''}
+            {gate.next ? (mine ? ` — ready for ${label(gate.next)}?` : ` — gate to ${label(gate.next)}`) : ''}
           </h4>
           <span className={`secstat ${gate.total === 0 ? '' : gate.blocked ? 'warn' : 'ok'}`}>
             {gate.total === 0 ? 'no gate' : `${gate.done} of ${gate.total} cleared`}
@@ -1641,8 +1767,11 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 on it -- but a list of eight where three matter is a list you
                 read once and stop reading. This says which three. */}
             {(() => {
-              const outstanding = gate.items.filter((i) => !i.checked && !i.optional)
-              if (!outstanding.length) return null
+              const outstanding = gate.items.filter((i) => !i.optional && (!i.checked || i.noteMissing))
+              if (!outstanding.length)
+                return inPlace && gate.next ? (
+                  <div style={{ fontSize: 13, color: 'var(--ok)' }}>✓ Everything is done. Ready for {label(gate.next)}.</div>
+                ) : null
               return (
                 <div className="blockbar">
                   <h5>
@@ -1653,14 +1782,31 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                     {outstanding.map((i) => (
                       <li key={i.key}>
                         {i.label}
-                        {i.automatic && (
+                        {(i.automatic || i.noteMissing || i.fix) && (
                           <>
                             {' — '}
                             <span style={{ color: 'var(--txt-3)' }}>
-                              {i.fix ?? `clears on its own ${i.autoFrom ?? ''}`.trim()}
+                              {i.noteMissing ? 'ticked, but it needs a note' : (i.fix ?? `clears on its own ${i.autoFrom ?? ''}`.trim())}
                             </span>
                           </>
                         )}
+                        {/* Each one leads to where it is settled. */}
+                        {inPlace &&
+                          (homeOf(i).length > 0 ? (
+                            homeOf(i).map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                className="linkbtn"
+                                style={{ width: 'auto', display: 'inline', margin: '0 0 0 8px', fontSize: 12 }}
+                                onClick={() => goTo(sec)}
+                              >
+                                Go to {secName[sec]} ↑
+                              </button>
+                            ))
+                          ) : (
+                            <span style={{ color: 'var(--txt-3)' }}> — tick it below</span>
+                          ))}
                       </li>
                     ))}
                   </ol>
@@ -1674,21 +1820,32 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 onGo={(why) => void goAheadWithout(why)}
               />
             )}
-            <div className="ggroup">Required before advancing</div>
-            {gate.items.map((item) => (
-              <GateRow
-                key={item.key}
-                item={item}
-                onToggle={(c) => void toggleGate(item, c)}
-                onNote={(t) => void saveGateNote(item, t)}
-                onSkip={(r) => void skipItem(item, r)}
-                extra={item.key === 'qc' && !item.checked && !item.skipped ? <QcWaiting detail={detail} onGo={() => fold.set('build', true)} /> : null}
-              />
-            ))}
+            {(() => {
+              // The rest are in their own sections, above.
+              const rows = inPlace ? gate.items.filter((i) => homeOf(i).length === 0) : gate.items
+              return rows.length === 0 ? null : (
+                <>
+                  <div className="ggroup">{inPlace ? 'Check these here' : 'Required before advancing'}</div>
+                  {rows.map(gateRow)}
+                </>
+              )
+            })()}
             {/* The live stage's reason is already in the bar at the bottom,
                 beside the button it explains; said twice it read as noise.
                 A past stage, looked at from the record, still says its own. */}
             {gate.blocked && shown !== detail.phase && <div className="gblock">{gate.reason}</div>}
+            {inPlace && !isDraft && gate.next && (
+              <button
+                type="button"
+                className="btn primary advance"
+                style={{ marginTop: 12 }}
+                disabled={busy || gate.blocked}
+                title={gate.blocked ? gate.reason : undefined}
+                onClick={() => void advance()}
+              >
+                {mine ? 'Move' : 'Advance'} to {label(gate.next)} →
+              </button>
+            )}
           </div>
         )}
       </details>
@@ -1779,19 +1936,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
             ← Back to {label(ladder[here - 1])}
           </button>
         )}
-        {mine ? null : !isDraft ? (
-          <button
-            type="button"
-            className="btn primary advance"
-            disabled={busy || liveGate.blocked || liveGate.next === null}
-            title={liveGate.blocked ? liveGate.reason : undefined}
-            onClick={() => void advance()}
-          >
-            {liveGate.next
-              ? `Advance to ${label(liveGate.next)} →`
-              : label(detail.phase)}
-          </button>
-        ) : (
+        {isDraft && (
           <button
             type="button"
             className="btn primary advance"
@@ -2541,12 +2686,21 @@ function MadeItems({
   money,
   onChanged,
   setError,
+  open: shown,
+  onToggle,
+  left,
+  checks,
 }: {
   ctx: ShopContext
   detail: ProjectDetail
   money: (n: number) => string
   onChanged: () => Promise<void>
   setError: (m: string | null) => void
+  open: boolean
+  onToggle: (open: boolean) => void
+  /** How many checks are left here, for the heading; and the checks. */
+  left: React.ReactNode
+  checks: React.ReactNode
 }) {
   const [items, setItems] = useState<MadeItemRow[] | null>(null)
   const [assemblies, setAssemblies] = useState<AssemblyRow[]>([])
@@ -2656,14 +2810,16 @@ function MadeItems({
   const design = designDone || split.design <= 0 ? {} : { designCost: split.design, designHours: detail.actuals.designHours }
 
   return (
-    <section className="sec" data-fold="made-items">
-      <div className="sechead">
+    <details className="sec fold" data-fold="made-items" open={shown} onToggle={(e) => onToggle(e.currentTarget.open)}>
+      <summary className="sechead">
         <h4>Made</h4>
+        {left}
         <span className="secstat">
           {unplaced.length} not placed yet · {placed.filter((i) => i.status === 'shelved').length} on the shelf
           {open.length ? ` · ${open.length} assembl${open.length === 1 ? 'y' : 'ies'} open` : ''}
         </span>
-      </div>
+      </summary>
+      {checks}
       <div className="pane" style={{ marginBottom: 0 }} role="region" aria-label="Made">
         {older.length > 0 && (
           <div className="attn warn" role="note" aria-label="Older prints" style={{ marginTop: 0, marginBottom: 10 }}>
@@ -3244,7 +3400,7 @@ function MadeItems({
           </details>
         )}
       </div>
-    </section>
+    </details>
   )
 }
 
@@ -7334,73 +7490,45 @@ function FlagPanel({
   )
 }
 
-/**
- * Where the shop's own work is, and the one thing to do next: the stages,
- * what is still missing before the next one, and the button that moves it.
- * What is already cleared folds away. An earlier stage is a click, and asks
- * why (Chach, 22 Dec 2026).
- */
-function InHousePhase({
+/** The pieces holding the prints check up, by name: the page lists prints, so
+ *  a piece from a file that was replaced is nowhere else to be found. */
+function PrintWaiting({ parts }: { parts: PartRow[] }) {
+  const waiting = parts.flatMap((p) => {
+    const st = statesOf(p)
+    const says = [st.includes('reprint') ? 'failed and not printed again' : '', st.includes('pending') ? 'not printed yet' : '']
+      .filter(Boolean)
+      .join(', ')
+    return says ? [{ id: p.id, label: p.label, says }] : []
+  })
+  return waiting.length === 0 ? null : (
+    <ul style={{ margin: '4px 0 0', paddingLeft: 42, fontSize: 12 }} aria-label="Pieces still waiting">
+      {waiting.map((w) => (
+        <li key={w.id}>
+          <b>{w.label}</b>, {w.says}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** The stages of the shop's own work, and the way back to an earlier one,
+ *  which asks why (Chach, 22 Dec 2026). */
+function InHouseSteps({
   detail,
-  gate,
   busy,
-  onToggle,
-  onNote,
-  onSkip,
-  onAdvance,
   onBack,
 }: {
   detail: ProjectDetail
-  gate: GateStatus
   busy: boolean
-  onToggle: (item: ResolvedGateItem, checked: boolean) => void
-  onNote: (item: ResolvedGateItem, text: string) => void
-  onSkip: (item: ResolvedGateItem, reason: string | null) => void
-  onAdvance: () => void
   onBack: (to: JobPhase, why: string) => Promise<void>
 }) {
   const [backing, setBacking] = useState<JobPhase | null>(null)
   const kind = detail.facts.kind
   const ladder = ladderFor(kind)
   const here = phaseIndex(detail.phase, kind)
-  const next = gate.next ? phaseLabel(gate.next, kind) : null
-  const open = gate.items.filter((i) => !i.optional && (!i.checked || i.noteMissing))
-  const offered = gate.items.filter((i) => i.optional)
-  const cleared = gate.items.filter((i) => !i.optional && i.checked && !i.noteMissing)
-  // Which pieces hold it up, by name: the project page lists prints, so a
-  // piece from a file that was replaced is nowhere else to be found.
-  const waiting = detail.parts.flatMap((p) => {
-    const st = statesOf(p)
-    const failed = st.filter((x) => x === 'reprint').length
-    const left = st.filter((x) => x === 'pending').length
-    return failed || left
-      ? [{ id: p.id, label: p.label, says: [failed ? 'failed and not printed again' : '', left ? 'not printed yet' : ''].filter(Boolean).join(', ') }]
-      : []
-  })
-  const row = (item: ResolvedGateItem) => (
-    <GateRow
-      key={item.key}
-      item={item}
-      skipLabel={item.key === 'printed' ? 'not needed…' : 'skip'}
-      onToggle={(c) => onToggle(item, c)}
-      onNote={(t) => onNote(item, t)}
-      onSkip={(why) => onSkip(item, why)}
-      extra={
-        item.key === 'printed' && !item.checked && waiting.length > 0 ? (
-          <ul style={{ margin: '4px 0 0', paddingLeft: 42, fontSize: 12 }} aria-label="Pieces still waiting">
-            {waiting.map((w) => (
-              <li key={w.id}>
-                <b>{w.label}</b>, {w.says}
-              </li>
-            ))}
-          </ul>
-        ) : null
-      }
-    />
-  )
   return (
-    <section className="gatebox" style={{ marginTop: 12 }} aria-label="Where this project is">
-      <div className="stepper" style={{ marginBottom: 10 }}>
+    <section style={{ marginTop: 12 }} aria-label="Where this project is">
+      <div className="stepper">
         {ladder.map((p, i) => (
           <button
             key={p}
@@ -7422,7 +7550,7 @@ function InHousePhase({
           </button>
         )}
       </div>
-      {backing !== null && here > 0 ? (
+      {backing !== null && here > 0 && (
         <MoveBack
           key={backing}
           from={backing}
@@ -7434,29 +7562,6 @@ function InHousePhase({
             setBacking(null)
           }}
         />
-      ) : (
-        <>
-          <h4 style={{ margin: '0 0 6px', fontSize: 14, color: 'var(--txt)' }}>
-            {next === null
-              ? 'Done. Archive it to take it off the board.'
-              : open.length === 0
-                ? `Nothing left. Ready for ${next}.`
-                : `${open.length} thing${open.length === 1 ? '' : 's'} left before ${next}`}
-          </h4>
-          {open.map(row)}
-          {offered.map(row)}
-          {cleared.length > 0 && (
-            <details className="platefile">
-              <summary>{cleared.length} already cleared</summary>
-              {cleared.map(row)}
-            </details>
-          )}
-          {next !== null && (
-            <button type="button" className="btn primary" style={{ marginTop: 10 }} disabled={busy || gate.blocked} onClick={onAdvance}>
-              Move to {next} →
-            </button>
-          )}
-        </>
       )}
     </section>
   )
@@ -7486,7 +7591,7 @@ function GateRow({
   // An unticked item is the only thing on this row that matters, so it is
   // the only thing given weight. Ticked items stay legible and quiet --
   // they are evidence, not a to-do list.
-  const todo = !item.checked
+  const todo = !item.checked && !item.optional
   if (item.skipped) {
     return (
       <div className="gwrap">
@@ -7520,7 +7625,7 @@ function GateRow({
           {item.label}
           {item.needsNote && !item.optional && <span className="req"> *</span>}
           {item.optional && <span className="gwho"> optional</span>}
-          {todo && !item.optional && (
+          {todo && (
             <span className="todo-chip">{item.automatic ? 'waiting on' : 'to do'}</span>
           )}
         </label>
@@ -7544,9 +7649,11 @@ function GateRow({
           )}
         </span>
       </div>
-      <div className="hint" style={{ paddingLeft: 24, marginTop: 0 }}>
-        {item.why}
-      </div>
+      {!(item.checked && item.automatic) && (
+        <div className="hint" style={{ paddingLeft: 24, marginTop: 0 }}>
+          {item.why}
+        </div>
+      )}
       {/* Voltage's rule: a gate is satisfied or skipped with a reason. */}
       {skipping && (
         <div className="btnrow" style={{ paddingLeft: 24, marginTop: 6, alignItems: 'flex-end' }}>
@@ -7590,7 +7697,7 @@ function GateRow({
       )}
       {/* An item that cannot be ticked MUST say where to go and change the
           thing it is reading. */}
-      {item.automatic && !item.checked && (
+      {!item.checked && (item.automatic || item.fix) && (
         <div className="hint" style={{ paddingLeft: 24, color: 'var(--warn)' }}>
           {item.fix ?? `Clears on its own ${item.autoFrom ?? ''}`.trim()}
         </div>

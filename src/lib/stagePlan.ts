@@ -97,6 +97,42 @@ export function stagesBehind(current: JobPhase, kind: JobKind): JobPhase[] {
   return ladderFor(kind).slice(0, Math.max(0, phaseIndex(current, kind)))
 }
 
+/**
+ * Where each check is settled: the section its tick sits in and that opens
+ * for it, then any other that can settle it. A check missing here is a
+ * person's call, ticked at the end of the page.
+ */
+const CLIENT_CHECKS: Partial<Record<JobPhase, Record<string, Section[]>>> = {
+  intake: { brief: ['brief'], poc: ['brief'], needed_by: ['brief'], quote: ['money'] },
+  approval: { sent: ['money'], accepted: ['money'], deposit: ['money'], window: ['window'] },
+  design: { model: ['build'] },
+  scheduled: { printer: ['machine'], material: ['machine'], slot: ['machine'] },
+  building: { started: ['build'], failures: ['build'], spend: ['took', 'build'] },
+  review: { qc: ['build'], hours: ['took'], handover: ['handover'] },
+}
+const IN_HOUSE_CHECKS: Partial<Record<JobPhase, Record<string, Section[]>>> = {
+  design: { printed: ['build'], spend: ['build', 'took'] },
+  review: { made: ['made'] },
+}
+
+export function sectionsFor(itemKey: string, phase: JobPhase, kind: JobKind): Section[] {
+  return (kind === 'inhouse' ? IN_HOUSE_CHECKS : CLIENT_CHECKS)[phase]?.[itemKey] ?? []
+}
+
+/** The name each section is folded under on the page. */
+export const FOLD_OF: Record<Section, string> = {
+  brief: 'brief',
+  money: 'money',
+  window: 'people',
+  machine: 'machine',
+  build: 'build',
+  estimate: 'estimate',
+  took: 'actuals',
+  handover: 'handover',
+  made: 'made-items',
+  closeout: 'closeout',
+}
+
 export function moneyMode(phase: JobPhase): MoneyMode {
   if (phase === 'intake') return 'price'
   if (phase === 'approval') return 'approve'
