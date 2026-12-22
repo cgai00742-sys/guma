@@ -8,7 +8,7 @@
  * under a list URL. The drafts the board hides on purpose were unreachable
  * from the one link that points at them.
  */
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,6 +56,9 @@ const RATES = {
   deposit_when: 'design', deposit_waive_below: 150, material_markup: 2, revisions_incl: 2,
   revision_hourly: 85,
 }
+
+// Unmounted before jsdom goes away, or React can still be working when it does.
+afterEach(cleanup)
 
 beforeEach(() => {
   cleanup()

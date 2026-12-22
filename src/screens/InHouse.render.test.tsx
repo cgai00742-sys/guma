@@ -172,16 +172,56 @@ describe('the project page for work nobody is paying for', () => {
     return { ctx, data, jobId }
   }
 
-  it('is ongoing: no stages to walk, archived when it is retired (CG, 21 Oct)', async () => {
+  it('shows its three stages and nothing about a client, and is archived when it is retired', async () => {
     const { ctx, jobId } = await started()
     await renderProject(jobId, ctx)
-    await screen.findByText('Calibrating the new PETG')
-    expect(screen.getByText(/^Ongoing — upload plates/)).toBeDefined()
-    expect(screen.queryByRole('button', { name: /^Working$/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: /advance to/i })).toBeNull()
+    const box = await screen.findByRole('region', { name: /where this project is/i })
+    const steps = within(box).getAllByRole('button', { name: /^(Working|Made|Done)$/ })
+    expect(steps.map((b) => b.textContent)).toEqual(['Working', 'Made', 'Done'])
+    expect(steps[0].getAttribute('aria-current')).toBe('step')
     expect(screen.queryByRole('button', { name: /client approval/i })).toBeNull()
     expect(screen.getByRole('button', { name: /^archive$/i })).toBeDefined()
     expect(screen.getByRole('heading', { name: /^made$/i })).toBeDefined()
+  })
+
+  it('names the piece that holds it up, and lets go of it with a reason (Chach, 22 Dec 2026)', async () => {
+    const { ctx, data, jobId } = await started()
+    const piece = { note: null, sliceSectionId: null, dimensionsMm: null }
+    const old = await data.addPart(ctx.shop.id, jobId, ctx.profile.id, { ...piece, label: 'Hang, first file', qty: 1 } as never)
+    const good = await data.addPart(ctx.shop.id, jobId, ctx.profile.id, { ...piece, label: 'Hang, second file', qty: 1 } as never)
+    await data.setPartStatus(ctx.shop.id, old, ctx.profile.id, 'reprint', 'Layer shift')
+    await data.setPartStatus(ctx.shop.id, good, ctx.profile.id, 'printed', null)
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    const box = await screen.findByRole('region', { name: /where this project is/i })
+
+    const waiting = within(within(box).getByRole('list', { name: /pieces still waiting/i }))
+    expect(waiting.getAllByRole('listitem').map((l) => l.textContent)).toEqual(['Hang, first file, failed and not printed again'])
+    const go = () => within(box).getByRole('button', { name: /^move to made/i }) as HTMLButtonElement
+    expect(go().disabled).toBe(true)
+
+    await user.click(within(box).getByRole('button', { name: /^skip every piece printed/i }))
+    await user.type(within(box).getByLabelText(/why skip it/i), 'Printed from the second file instead')
+    await user.keyboard('{Tab}')
+    await user.click(within(box).getAllByRole('button', { name: /skip/i }).find((b) => b.className.includes('btn'))!)
+    await waitFor(() => expect(within(box).queryByRole('list', { name: /pieces still waiting/i })).toBeNull())
+  })
+
+  it('moves on with one button, and going back needs a reason that is kept', async () => {
+    const { ctx, data, jobId } = await started()
+    await data.updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, 'review')
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    const box = await screen.findByRole('region', { name: /where this project is/i })
+    await user.click(within(box).getByRole('button', { name: /^Working$/ }))
+    const back = within(box).getByRole('button', { name: /^move back to working$/i }) as HTMLButtonElement
+    expect(back.disabled, 'a reason is required').toBe(true)
+    await user.type(within(box).getByLabelText(/why is it going back/i), 'Moved by mistake')
+    await user.click(back)
+    await waitFor(async () =>
+      expect(await currentDb.select('select phase from jobs where id = ?', [jobId])).toEqual([{ phase: 'design' }]),
+    )
+    await screen.findByText(/Moved back from Made to Working\. Why: Moved by mistake/)
   })
 
   it('shows no money, no promised window and no handover', async () => {

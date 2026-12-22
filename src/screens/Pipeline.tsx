@@ -47,7 +47,8 @@ import {
   type JobPriority,
   type ShopContext,
 } from '../lib/data'
-import { flagsFor, gateStatus, ladderFor, phaseLabel, worstTone, type Flag } from '../lib/gates'
+import PhaseMoveDialog from '../components/PhaseMoveDialog'
+import { flagsFor, gateStatus, ladderFor, phaseIndex, phaseLabel, worstTone, type Flag } from '../lib/gates'
 import { filterBy } from '../lib/search'
 import { useSeries, whereLabel } from '../lib/useSeries'
 import { asSearchItem } from '../lib/searchItems'
@@ -99,6 +100,8 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
   const [dragId, setDragId] = useState<string | null>(null)
   /** The column a card is being dragged over, by its key. */
   const [overCol, setOverCol] = useState<string | null>(null)
+  /** A drop that needs a word first: going back, or going on with things open. */
+  const [asking, setAsking] = useState<{ job: JobListRow; to: JobPhase } | null>(null)
   /** A loop step picked in the header: only its cards are shown. */
   const [stepFilter, setStepFilter] = useState<LoopStep | null>(null)
   const [query, setQuery] = useState('')
@@ -278,7 +281,21 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
     setKindSettled(true)
   }, [jobs, mineCount, kindSettled])
 
-  async function move(jobId: string, toPhase: JobPhase) {
+  /** What the stage a card is in still needs, the optional things aside. */
+  const stillOpen = (job: JobListRow) =>
+    gateStatus(job.phase, job.gateAnswers, job.facts).items.filter((i) => !i.optional && (!i.checked || i.noteMissing))
+  const goesBack = (job: JobListRow, to: JobPhase) => phaseIndex(to, job.facts.kind) < phaseIndex(job.phase, job.facts.kind)
+
+  /** A drop on another column: back needs a reason, and on with things
+   *  still open says what they are. Anything else just moves. */
+  function drop(job: JobListRow, to: JobPhase) {
+    setDragId(null)
+    setOverCol(null)
+    if (goesBack(job, to) || stillOpen(job).length > 0) setAsking({ job, to })
+    else void move(job.jobId, to)
+  }
+
+  async function move(jobId: string, toPhase: JobPhase, note: string | null = null) {
     setDragId(null)
     setOverCol(null)
     const prior = jobs
@@ -288,13 +305,12 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
     // Optimistic, same as the mockup's instant local setState — a real
     // write happens underneath, and reverts the board if it fails.
     //
-    // Dragging deliberately does NOT enforce the gate. The gate is advice
-    // with teeth on the project page, where the reason it is blocked can
-    // actually be read; a board that silently refuses a drop just looks
-    // broken. The card keeps showing what is outstanding either way.
+    // Dragging does not enforce the gate: a board that refuses a drop just
+    // looks broken. PhaseMoveDialog says what is open, and the person
+    // decides. The card keeps showing what is outstanding either way.
     setJobs(prior.map((j) => (j.jobId === jobId ? { ...j, phase: toPhase } : j)))
     try {
-      await updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, toPhase)
+      await updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, toPhase, note)
       setJobs(await listJobs(ctx.shop.id))
     } catch (e) {
       setJobs(prior)
@@ -332,6 +348,27 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
           New project
         </Link>
       </div>
+
+      {asking && (
+        <PhaseMoveDialog
+          move={{
+            title: asking.job.title,
+            from: phaseLabel(asking.job.phase, asking.job.facts.kind),
+            to: phaseLabel(asking.to, asking.job.facts.kind),
+            back: goesBack(asking.job, asking.to),
+            missing: goesBack(asking.job, asking.to)
+              ? []
+              : stillOpen(asking.job).map((i) => ({ label: i.label, fix: i.noteMissing ? 'Ticked, but it needs a note.' : i.fix })),
+          }}
+          onMove={(note) => {
+            const { job, to } = asking
+            setAsking(null)
+            void move(job.jobId, to, note)
+          }}
+          onOpen={() => navigate(`/project/${asking.job.jobId}`)}
+          onCancel={() => setAsking(null)}
+        />
+      )}
 
       {error && (
         <div className="alert" style={{ marginBottom: 8 }}>
@@ -450,7 +487,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
               e.preventDefault()
               const job = dragId ? byId.get(dragId) : undefined
               const to = job ? col.target(job) : null
-              if (job && to) void move(job.jobId, to)
+              if (job && to) drop(job, to)
               else {
                 setDragId(null)
                 setOverCol(null)

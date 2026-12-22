@@ -286,13 +286,13 @@ const IN_HOUSE_GATES: Partial<Record<JobPhase, GateItem[]>> = {
       // CG, 13 Oct: a piece reached Made with its only part 0 of 1 printed.
       // Reads the build sheet; clears itself when there is none.
       key: 'printed',
-      label: 'Every copy on the build sheet printed — or skipped',
-      why: 'Made is for looking at what came out. A copy still to print, or one that failed and is waiting for a reprint, means the work is not finished yet.',
+      label: 'Every piece printed, or not needed any more',
+      why: 'Made is for looking at what came out. A piece still to print, or one that failed and was not printed again, means the work is not finished yet.',
       // No build sheet: nothing to print, so cleared -- never a box to tick.
       // In-house gates stay short on purpose (see above).
       auto: (f) => (f.parts === 0 ? true : f.copiesDone >= f.copies && f.partsReprint === 0),
-      autoFrom: 'from the build sheet',
-      fix: 'Print what is left on the build sheet, or skip the copies you no longer need.',
+      autoFrom: 'from the prints',
+      fix: 'Print what is left, or mark it not needed and say why.',
     },
     {
       key: 'spend',

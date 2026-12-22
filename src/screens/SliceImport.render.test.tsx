@@ -1026,7 +1026,7 @@ describe('moving a project backwards', () => {
     await user.selectOptions(to, 'building')
     const move = screen.getByRole('button', { name: /^move back to /i })
     expect((move as HTMLButtonElement).disabled, 'a reason is required').toBe(true)
-    await user.type(screen.getByLabelText(/what needs fixing/i), 'Coastline off by a layer')
+    await user.type(screen.getByLabelText(/why is it going back/i), 'Coastline off by a layer')
     await user.click(move)
 
     await waitFor(() => {

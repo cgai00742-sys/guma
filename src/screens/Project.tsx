@@ -138,6 +138,7 @@ import {
   gateStatus,
   phaseIndex,
   type Flag,
+  type GateStatus,
   type ResolvedGateItem,
 } from '../lib/gates'
 import { useRowAnchor } from '../lib/rowAnchor'
@@ -1322,14 +1323,21 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         </div>
       )}
 
-      {/* Your own work does not move through stages: it keeps taking plates
-          until you archive it (CG, 21 Oct: "The project doesn't close"). */}
+      {/* Your own work says where it is and what is left, first thing on the
+          page (Chach, 22 Dec 2026: "I'm confused as to how a project
+          progresses through the phases"). It still takes plates at any
+          stage, until it is archived. */}
       {mine ? (
-        <div className="hint" style={{ marginTop: 12 }}>
-          Ongoing — upload plates, record what came off, and send pieces to the shelf or into an
-          assembly as they come. Archive it when you retire it.
-          {facts.archivedAt ? ' Archived.' : ''}
-        </div>
+        <InHousePhase
+          detail={detail}
+          gate={liveGate}
+          busy={busy}
+          onToggle={(item, c) => void toggleGate(item, c)}
+          onNote={(item, t) => void saveGateNote(item, t)}
+          onSkip={(item, r) => void skipItem(item, r)}
+          onAdvance={() => void advance()}
+          onBack={moveBack}
+        />
       ) : (
       <div className="stepper" style={{ marginTop: 12, opacity: isDraft ? 0.45 : 1 }}>
         {ladder.map((p, i) => {
@@ -1705,7 +1713,9 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
       >
         <span className="gatewhy" style={{ fontSize: 11, color: 'var(--txt-3)', maxWidth: '52ch' }}>
           {mine
-            ? 'Ongoing — it stays open for the next plate.'
+            ? facts.archivedAt
+              ? 'Archived.'
+              : `In ${label(detail.phase)}. It keeps taking plates until you archive it.`
             : !isDraft
               ? liveGate.reason
               : 'A draft has no gate to clear — nothing is being tracked against it until it is taken in.'}
@@ -5946,6 +5956,7 @@ function BuildSheet({
                   detail.jobId,
                   ctx.profile.id,
                   buildingPhase(detail.facts.kind),
+                  `Sent back to print again: ${detail.parts.filter((p) => p.status === 'reprint').map((p) => p.label).join(', ')}`,
                 ),
               )
             }
@@ -7323,13 +7334,144 @@ function FlagPanel({
   )
 }
 
+/**
+ * Where the shop's own work is, and the one thing to do next: the stages,
+ * what is still missing before the next one, and the button that moves it.
+ * What is already cleared folds away. An earlier stage is a click, and asks
+ * why (Chach, 22 Dec 2026).
+ */
+function InHousePhase({
+  detail,
+  gate,
+  busy,
+  onToggle,
+  onNote,
+  onSkip,
+  onAdvance,
+  onBack,
+}: {
+  detail: ProjectDetail
+  gate: GateStatus
+  busy: boolean
+  onToggle: (item: ResolvedGateItem, checked: boolean) => void
+  onNote: (item: ResolvedGateItem, text: string) => void
+  onSkip: (item: ResolvedGateItem, reason: string | null) => void
+  onAdvance: () => void
+  onBack: (to: JobPhase, why: string) => Promise<void>
+}) {
+  const [backing, setBacking] = useState<JobPhase | null>(null)
+  const kind = detail.facts.kind
+  const ladder = ladderFor(kind)
+  const here = phaseIndex(detail.phase, kind)
+  const next = gate.next ? phaseLabel(gate.next, kind) : null
+  const open = gate.items.filter((i) => !i.optional && (!i.checked || i.noteMissing))
+  const offered = gate.items.filter((i) => i.optional)
+  const cleared = gate.items.filter((i) => !i.optional && i.checked && !i.noteMissing)
+  // Which pieces hold it up, by name: the project page lists prints, so a
+  // piece from a file that was replaced is nowhere else to be found.
+  const waiting = detail.parts.flatMap((p) => {
+    const st = statesOf(p)
+    const failed = st.filter((x) => x === 'reprint').length
+    const left = st.filter((x) => x === 'pending').length
+    return failed || left
+      ? [{ id: p.id, label: p.label, says: [failed ? 'failed and not printed again' : '', left ? 'not printed yet' : ''].filter(Boolean).join(', ') }]
+      : []
+  })
+  const row = (item: ResolvedGateItem) => (
+    <GateRow
+      key={item.key}
+      item={item}
+      skipLabel={item.key === 'printed' ? 'not needed…' : 'skip'}
+      onToggle={(c) => onToggle(item, c)}
+      onNote={(t) => onNote(item, t)}
+      onSkip={(why) => onSkip(item, why)}
+      extra={
+        item.key === 'printed' && !item.checked && waiting.length > 0 ? (
+          <ul style={{ margin: '4px 0 0', paddingLeft: 42, fontSize: 12 }} aria-label="Pieces still waiting">
+            {waiting.map((w) => (
+              <li key={w.id}>
+                <b>{w.label}</b>, {w.says}
+              </li>
+            ))}
+          </ul>
+        ) : null
+      }
+    />
+  )
+  return (
+    <section className="gatebox" style={{ marginTop: 12 }} aria-label="Where this project is">
+      <div className="stepper" style={{ marginBottom: 10 }}>
+        {ladder.map((p, i) => (
+          <button
+            key={p}
+            type="button"
+            className={`step ${i < here ? 'done' : ''} ${i === here ? 'cur' : ''}`.replace(/\s+/g, ' ').trim()}
+            aria-current={i === here ? 'step' : undefined}
+            disabled={busy || i >= here}
+            style={{ cursor: i < here ? 'pointer' : 'default' }}
+            title={i < here ? `Move back to ${phaseLabel(p, kind)}` : undefined}
+            onClick={() => setBacking(p)}
+          >
+            <i aria-hidden="true" />
+            {phaseLabel(p, kind)}
+          </button>
+        ))}
+        {here > 0 && backing === null && (
+          <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0, fontSize: 11 }} disabled={busy} onClick={() => setBacking(ladder[here - 1])}>
+            move back…
+          </button>
+        )}
+      </div>
+      {backing !== null && here > 0 ? (
+        <MoveBack
+          key={backing}
+          from={backing}
+          stages={ladder.slice(0, here).map((p) => ({ value: p, label: phaseLabel(p, kind) }))}
+          busy={busy}
+          onCancel={() => setBacking(null)}
+          onMove={async (to, why) => {
+            await onBack(to, why)
+            setBacking(null)
+          }}
+        />
+      ) : (
+        <>
+          <h4 style={{ margin: '0 0 6px', fontSize: 14, color: 'var(--txt)' }}>
+            {next === null
+              ? 'Done. Archive it to take it off the board.'
+              : open.length === 0
+                ? `Nothing left. Ready for ${next}.`
+                : `${open.length} thing${open.length === 1 ? '' : 's'} left before ${next}`}
+          </h4>
+          {open.map(row)}
+          {offered.map(row)}
+          {cleared.length > 0 && (
+            <details className="platefile">
+              <summary>{cleared.length} already cleared</summary>
+              {cleared.map(row)}
+            </details>
+          )}
+          {next !== null && (
+            <button type="button" className="btn primary" style={{ marginTop: 10 }} disabled={busy || gate.blocked} onClick={onAdvance}>
+              Move to {next} →
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 function GateRow({
   item,
   onToggle,
   onNote,
   onSkip,
   extra = null,
+  skipLabel = 'skip',
 }: {
+  /** What the skip button says, where "skip" alone would not be clear. */
+  skipLabel?: string
   item: ResolvedGateItem
   onToggle: (checked: boolean) => void
   onNote: (text: string) => void
@@ -7378,7 +7520,7 @@ function GateRow({
           {item.label}
           {item.needsNote && !item.optional && <span className="req"> *</span>}
           {item.optional && <span className="gwho"> optional</span>}
-          {todo && (
+          {todo && !item.optional && (
             <span className="todo-chip">{item.automatic ? 'waiting on' : 'to do'}</span>
           )}
         </label>
@@ -7391,7 +7533,7 @@ function GateRow({
               aria-label={`Skip ${item.label}`}
               onClick={() => setSkipping(true)}
             >
-              skip
+              {skipLabel}
             </button>
           ) : item.automatic ? (
             item.autoFrom
@@ -8231,43 +8373,48 @@ function FromTheFiles({
  *  backwards is information -- what broke, what is being redone -- and the
  *  next person reading Activity needs it. */
 function MoveBack({
+  from,
   stages,
   busy,
   onMove,
   onCancel,
 }: {
+  /** The stage picked to go back to; the nearest one when none was. */
+  from?: JobPhase
   stages: { value: JobPhase; label: string }[]
   busy: boolean
   onMove: (to: JobPhase, why: string) => Promise<void>
   onCancel: () => void
 }) {
-  const [to, setTo] = useState<JobPhase>(stages[stages.length - 1].value)
+  const [to, setTo] = useState<JobPhase>(from ?? stages[stages.length - 1].value)
   const [why, setWhy] = useState('')
   const name = stages.find((x) => x.value === to)?.label ?? to
   return (
     <div className="gatebox">
       <div className="btnrow" style={{ alignItems: 'flex-end', margin: 0 }}>
-        <div className="fld" style={{ margin: 0, width: 180 }}>
-          <label className="lbl" htmlFor="move-back-to">
-            Move back to
-          </label>
-          <select id="move-back-to" value={to} onChange={(e) => setTo(e.target.value as JobPhase)}>
-            {stages.map((x) => (
-              <option key={x.value} value={x.value}>
-                {x.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        {stages.length > 1 && (
+          <div className="fld" style={{ margin: 0, width: 180 }}>
+            <label className="lbl" htmlFor="move-back-to">
+              Move back to
+            </label>
+            <select id="move-back-to" value={to} onChange={(e) => setTo(e.target.value as JobPhase)}>
+              {stages.map((x) => (
+                <option key={x.value} value={x.value}>
+                  {x.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="fld" style={{ margin: 0, flex: 1, minWidth: 240 }}>
           <label className="lbl" htmlFor="move-back-why">
-            What needs fixing? (required — it goes in Activity)
+            Why is it going back? (required, kept in Activity)
           </label>
           <input
             id="move-back-why"
             value={why}
             autoFocus
-            placeholder="Coastline off by a layer, client wants a change, failed QC…"
+            placeholder="Moved by mistake, a piece needs reprinting, adding another size…"
             onChange={(e) => setWhy(e.target.value)}
           />
         </div>
