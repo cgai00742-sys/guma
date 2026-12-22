@@ -26,6 +26,10 @@ const minor = (v?: string) => v?.split('.').slice(0, 2).join('.')
 const plugins = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter((n) => n.startsWith('@tauri-apps/plugin-'))
 
 describe('Tauri plugin versions', () => {
+  // `tauri build` refuses to run when these differ (`tauri dev` does not check).
+  it('@tauri-apps/api and the tauri crate are on the same minor', () => {
+    expect(minor(npmVersion('@tauri-apps/api'))).toBe(minor(crateVersion('tauri')))
+  })
   it.each(plugins)('%s: JS and Rust halves are on the same minor', (name) => {
     const crate = `tauri-${name.slice('@tauri-apps/'.length)}`
     expect(minor(npmVersion(name))).toBe(minor(crateVersion(crate)))
