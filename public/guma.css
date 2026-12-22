@@ -1779,7 +1779,10 @@ td.pick input,th.pick input{margin:0;cursor:pointer}
 .platestats i{font-style:normal;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--txt-3)}
 .platestats b{font-size:14px;color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
 .platehead .platename{flex:1;align-items:center}
-.platehead .platestats,.platehead .plfile,.platehead .plmeta{flex-basis:100%}
+.platehead .platestats,.platehead .platefile{flex-basis:100%}
+.sec .platefile{border:0;background:none;padding:0;margin:0}
+.sec .platefile>summary{border:0;background:none;padding:2px 0;cursor:pointer;font-size:11.5px;color:var(--txt-3)}
+.platefile .plfile,.platefile .plmeta{display:block;margin-top:4px}
 
 /* A part's source files: one line, the newest, never wider than its cell
    (CG, 26 Oct). The rest are counted, and listed on hover. */

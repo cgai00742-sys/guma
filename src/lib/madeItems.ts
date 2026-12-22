@@ -11,7 +11,7 @@
  * failures, a good one's goes with it to the shelf or into an assembly.
  */
 import type { MaterialRef, PrinterRef } from './pricing'
-import type { MadeItemInput, PartRow, PrintRunInput, ShopContext, SliceImportRow } from './data.types'
+import type { MadeItemInput, PartRow, PrintRunInput, ShopContext, SliceImportRow, MadeItemRow } from './data.types'
 
 /** What one recorded print cost -- the same arithmetic as job_actuals
  *  (0033): material at the spool's cost, electricity when the machine has a
@@ -176,3 +176,39 @@ export function madeFromPrint(
   }))
 }
 
+
+/** How picked pieces go on the Shelf: each its own unit, all of them one
+ *  set, or the pieces of each print a set of their own. */
+export type SellAs = 'pieces' | 'set' | 'set-per-print'
+
+type Picked = Pick<MadeItemRow, 'runId' | 'label'>
+
+function byRun<T extends Picked>(items: T[]): T[][] {
+  const by = new Map<string, T[]>()
+  for (const i of items) by.set(i.runId ?? '', [...(by.get(i.runId ?? '') ?? []), i])
+  return [...by.values()]
+}
+
+/** The sets the picked pieces make; none when they sell one by one. */
+export function setsFor<T extends Picked>(as: SellAs, items: T[]): T[][] {
+  if (as === 'pieces' || items.length < 2) return []
+  return as === 'set' ? [items] : byRun(items)
+}
+
+export function sellAsChoices(items: Picked[]): { as: SellAs; says: string }[] {
+  const prints = byRun(items).length
+  return [
+    { as: 'pieces', says: `${items.length} separate pieces` },
+    { as: 'set', says: '1 set' },
+    ...(prints > 1 ? [{ as: 'set-per-print' as const, says: `${prints} sets, one per print` }] : []),
+  ]
+}
+
+/** Guma's guess: sets, when the project is called one and no print made two
+ *  of the same piece. Any other work sells piece by piece. */
+export function guessSellAs(title: string, items: Picked[]): SellAs {
+  const prints = byRun(items)
+  const whole = prints.every((p) => p.length > 1 && new Set(p.map((i) => i.label)).size === p.length)
+  if (!/\bsets?\b/i.test(title) || !whole) return 'pieces'
+  return prints.length > 1 ? 'set-per-print' : 'set'
+}

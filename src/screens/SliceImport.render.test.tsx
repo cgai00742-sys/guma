@@ -1333,7 +1333,7 @@ describe('a print recorded as clean that had stopped part way (CG, 14 Oct)', () 
     expect(nudge.textContent).toMatch(/Recorded as coming off clean, but Maui BATHY 3x has a copy marked failed since/)
     await user.click(within(nudge).getByRole('button', { name: /correct this print/i }))
 
-    expect(await screen.findByText(/Correcting the print recorded 2026-10-14/)).toBeDefined()
+    expect(await screen.findByText(/Correcting this print/)).toBeDefined()
     expect((screen.getByLabelText(/how it went/i) as HTMLSelectElement).value).toBe('cancelled')
     await user.type(hoursBox(screen, /machine ran for/i), '15')
     await user.type(screen.getByLabelText(/the failed print weighs/i), '264')
@@ -1463,7 +1463,7 @@ describe('several files at once, and each print said once (CG, 15 Oct)', () => {
     await answerToday(user)
     await user.click(await screen.findByRole('button', { name: /record the print/i }))
     const plates = await screen.findByRole('region', { name: /^plates$/i })
-    expect(await within(plates).findByText(/reprint · Buoy shell, copy 1 & 2; Cap, copy 1/)).toBeDefined()
+    expect(await within(plates).findByText(/reprint of 3 failed copies/)).toBeDefined()
     const failedPrints = within(plates).getByRole('list', { name: /prints of reef buoy_sliced\.gcode/i })
     expect(within(failedPrints).getByText(/failed · /)).toBeDefined()
     expect(within(failedPrints).getByText('Clog')).toBeDefined()
@@ -2272,6 +2272,10 @@ describe('each print of a plate has its own pieces (Chach, 21 Dec 2026)', () => 
     // The heading speaks for the good print, and says there was a bad one.
     expect(p.getByTestId(`plate-status-${set}`).textContent).toBe('printed · 1 of 2 prints came off')
     expect(p.getByTestId(`plate-stats-${set}`).textContent).toMatch(/5h 38m/)
+    // The clean print filled what this same plate failed: that is not a reprint
+    // to flag, and the count of prints is said once.
+    expect(p.queryByText(/reprint/i)).toBeNull()
+    expect(p.getByTestId(`plate-stats-${set}`).textContent).not.toMatch(/Prints/)
 
     const badLine = within(p.getByTestId(`print-${bad.runId}`))
     const goodLine = within(p.getByTestId(`print-${good.runId}`))
@@ -2308,4 +2312,58 @@ describe('each print of a plate has its own pieces (Chach, 21 Dec 2026)', () => 
     expect(within(within(made).getByTestId(`made-${good.runId}`)).getAllByRole('checkbox', { hidden: true })).toHaveLength(2)
     expect(within(made).getByTestId(`lost-${bad.runId}`).textContent).toMatch(/2026-12-15.*3 failed/)
   }, 30_000)
+})
+
+describe('a plate that failed and then printed clean (Chach, 22 Dec 2026)', () => {
+  it('is not called a reprint, and says what its pieces share once', async () => {
+    const { ctx, jobId, data } = await seedShop('inhouse')
+    currentDb.sqlite.exec('update materials set on_hand = 1000')
+    const { importPlateFile, recordConnectPrint } = await import('../lib/plateSync')
+    const text =
+      ['Lānaʻi (Lanai)', 'Oʻahu (Oahu)', 'Maui', 'Kauaʻi (Kauai)', 'Niʻihau (Niihau)']
+        .map((n, i) => `; printing object ${n} PIECE 1-740k id:${i} copy 0\n`)
+        .join('') + GCODE.slice(GCODE.indexOf('; filament used'))
+    const { importId } = await importPlateFile(ctx, jobId, new File([text], 'Old name.gcode', { type: 'text/plain' }), null, data as never)
+    await recordConnectPrint(ctx, jobId, importId, { printedOn: '2026-12-09', minutes: 82, grams: 27, outcome: 'cancelled', note: 'Spool jam' }, data as never)
+    const good = await recordConnectPrint(ctx, jobId, importId, { printedOn: '2026-12-10', minutes: 467, outcome: 'success' }, data as never)
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    const p = within(await screen.findByTestId(`plate-${importId}`))
+    expect(p.getByText('5 pieces: Lānaʻi, Oʻahu, Maui +2 · PIECE 1:740k')).toBeDefined()
+    expect(p.queryByText(/reprint/i)).toBeNull()
+    // Correcting opens under the print it is about, asking only what can change.
+    await user.click(p.getByRole('button', { name: /correct the print of 2026-12-10/i }))
+    expect(p.getByTestId(`print-${good.runId}`).nextElementSibling?.textContent).toMatch(/^Correcting this print/)
+    expect(p.queryByLabelText('Machine')).toBeNull()
+  })
+})
+
+describe('a set goes on the Shelf in one step (Chach, 22 Dec 2026)', () => {
+  it('makes one unit per print at everything in it, with no assembly to set up', async () => {
+    const { ctx, jobId, data } = await seedShop('inhouse')
+    currentDb.sqlite.exec('update materials set on_hand = 1000')
+    currentDb.sqlite.prepare("update jobs set title = 'Reef Set 1:900k' where id = ?").run(jobId)
+    const { importPlateFile, recordConnectPrint } = await import('../lib/plateSync')
+    const one = GCODE.replaceAll('Buoy shell id:0 copy 1', 'Mast id:2 copy 0')
+    const { importId } = await importPlateFile(ctx, jobId, new File([one], 'Set.gcode', { type: 'text/plain' }), null, data as never)
+    for (const printedOn of ['2026-12-15', '2026-12-20'])
+      await recordConnectPrint(ctx, jobId, importId, { printedOn, minutes: 340, outcome: 'success' }, data as never)
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    const made = await screen.findByRole('region', { name: 'Made' })
+    await user.click(await within(made).findByRole('button', { name: /pick all/i }))
+    await user.selectOptions(within(made).getByLabelText(/send to/i), 'shelf:new')
+    const as = within(made).getByRole('group', { name: /sell them as/i })
+    expect(within(as).getByRole('button', { name: /2 sets, one per print/ }).getAttribute('aria-pressed')).toBe('true')
+    if (process.env.SHOT2) (await import('node:fs')).writeFileSync(process.env.SHOT2, document.body.innerHTML)
+    await user.click(within(made).getByRole('button', { name: /^send$/i }))
+    await within(made).findByText(/2 sets of Reef Set 1:900k on the shelf/)
+    const [product, ...more] = await data.listShelf(ctx.shop.id)
+    expect(more).toEqual([])
+    expect(product.name).toBe('Reef Set 1:900k')
+    expect(product.batches.map((x) => x.units_left)).toEqual([1, 1])
+    const all = currentDb.sqlite.prepare('select sum(unit_cost) as c from made_items').get() as { c: number }
+    expect(product.batches.reduce((t, x) => t + Number(x.unit_cost), 0)).toBeCloseTo(all.c, 4)
+    expect(currentDb.sqlite.prepare("select count(*) as n from made_items where status = 'made'").get()).toEqual({ n: 0 })
+  })
 })

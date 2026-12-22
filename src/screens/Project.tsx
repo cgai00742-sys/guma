@@ -39,7 +39,7 @@ import {
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectInbox } from '../components/ProjectInbox'
 import { PlatePictures, PrintPhotoLink, useRunPhotoRefs } from '../components/PrintPhotos'
-import { PlateCheck, piecesSummary, plateRows, waitingToCheck } from '../components/PlateCheck'
+import { PlateCheck, pieceName, piecesSummary, plateRows, waitingToCheck } from '../components/PlateCheck'
 import { importFixedFile } from '../lib/fixedFile'
 import {
   CLIENT_KIND_LABEL,
@@ -60,6 +60,9 @@ import {
   listAssemblies,
   saveAssembly,
   finishAssembly,
+  updateProduct,
+  saveProduct,
+  recolorPieces,
   deleteAssembly,
   deleteSliceImport,
   sliceFileContent,
@@ -153,6 +156,7 @@ import {
 } from '../lib/parts'
 import { makeMoney } from '../lib/pricing'
 import { addDaysISO, todayISO, formatDate } from '../lib/dates'
+import { plateName } from '../lib/plateName'
 import { groupSliceFiles, newestFirst, machineFor, type FileGroup } from '../lib/fromFiles'
 import { seriesAncestors, seriesPath } from '../lib/series'
 import {
@@ -183,7 +187,7 @@ import { sameSliceFile, uniqueLabel, type PrintRunRow, type SliceImportRow, type
 import { splitJobCost } from '../lib/selling'
 import { fileExtras, type FileExtras } from '../lib/fileExtras'
 import { PieceSizeNote, PieceSizesProvider } from '../components/PieceSizes'
-import { gramsUsed, plateObjects, assemblyStatus, madeFromPrint, objectsOf, type ObjectResult, type PlateObject } from '../lib/madeItems'
+import { gramsUsed, guessSellAs, sellAsChoices, setsFor, type SellAs, plateObjects, assemblyStatus, madeFromPrint, objectsOf, type ObjectResult, type PlateObject } from '../lib/madeItems'
 import type { MadeItemRow, AssemblyRow, ProductFamily, ShopColor } from '../lib/data.types'
 import ColorPick, { ColorChip } from '../components/ColorPick'
 import { plateRemoval, strandedReport } from '../lib/plateRemoval'
@@ -2545,6 +2549,9 @@ function MadeItems({
   const [colors, setColors] = useState<ShopColor[]>([])
   const [families, setFamilies] = useState<ProductFamily[]>([])
   const [newFamily, setNewFamily] = useState('')
+  /** Whether the picked pieces sell one by one or as sets; null until the
+   *  person says, and Guma's guess stands in. */
+  const [sellAs, setSellAs] = useState<SellAs | null>(null)
   const [colorSplit, setColorSplit] = useState<[string, string][]>([])
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
@@ -2592,6 +2599,7 @@ function MadeItems({
       setPicked(new Set())
       setDest('')
       setNewName('')
+      setSellAs(null)
       await load()
       await onChanged()
       if (msg) setSaid(msg)
@@ -2624,6 +2632,9 @@ function MadeItems({
     })
   const chosen = unplaced.filter((i) => picked.has(i.id))
   const chosenCost = chosen.reduce((a, i) => a + i.unitCost, 0)
+  const as = sellAs ?? guessSellAs(detail.title, chosen)
+  const sets = dest.startsWith('shelf:') ? setsFor(as, chosen) : []
+  const nameGuess = sets.length ? detail.title : chosen[0]?.label
   const noFile = detail.runs.filter((r) => !withItems.has(r.id) && !r.sliceImportId)
   // The design behind this work goes on the first product it makes, once --
   // an investment to pay back, never folded into a unit cost.
@@ -2839,7 +2850,7 @@ function MadeItems({
                   <input
                     id="made-newname"
                     value={newName}
-                    placeholder={chosen[0]?.label}
+                    placeholder={nameGuess}
                     onChange={(e) => setNewName(e.target.value)}
                   />
                 </div>
@@ -2870,7 +2881,32 @@ function MadeItems({
                       `${ids.length} into ${open.find((a) => `asm:${a.id}` === dest)?.name}.`,
                     )
                   const productId = dest === 'shelf:new' ? null : dest.slice(6)
-                  const name = productId ? products.find((p) => p.id === productId)?.name : newName.trim() || chosen[0]?.label
+                  const name = productId ? products.find((p) => p.id === productId)?.name : newName.trim() || nameGuess
+                  // As sets: each set is one unit at everything in it, never
+                  // a count lowered after the fact (Chach, 22 Dec 2026: eight
+                  // islands of one set read "8 left").
+                  if (sets.length) {
+                    const setColors = colorSplit.flatMap(([colorId, n]) => Array.from({ length: Math.max(0, Math.floor(Number(n) || 0)) }, () => colorId))
+                    return void act(async () => {
+                      let pid = productId
+                      if (!pid) {
+                        pid = await saveProduct(ctx.shop.id, {
+                          name: name ?? '',
+                          designJobId: detail.jobId,
+                          designCost: 'designCost' in design ? design.designCost : null,
+                          designHours: 'designHours' in design ? design.designHours : null,
+                        })
+                        if (newFamily) await updateProduct(ctx.shop.id, pid, { familyId: newFamily })
+                      }
+                      for (const [k, set] of sets.entries()) {
+                        const asmId = await saveAssembly(ctx.shop.id, detail.jobId, { name: name ?? '', needs: [] })
+                        await placeItems(ctx.shop.id, detail.jobId, set.map((i) => i.id), { kind: 'assembly', assemblyId: asmId })
+                        const { batchId } = await finishAssembly(ctx.shop.id, asmId, { kind: 'shelf', productId: pid, madeOn: todayISO() })
+                        if (batchId && setColors[k]) await recolorPieces(ctx.shop.id, batchId, 1, setColors[k])
+                      }
+                      setColorSplit([])
+                    }, `${sets.length} set${sets.length === 1 ? '' : 's'} of ${name} on the shelf at ${money(chosenCost / sets.length)} each.`)
+                  }
                   // One batch per color (CG, 19 Dec 2026): the pieces are
                   // dealt out in the order picked; what no color claims goes
                   // on with no color said.
@@ -2902,11 +2938,32 @@ function MadeItems({
                 Send
               </button>
             </div>
+            {dest.startsWith('shelf:') && chosen.length > 1 && (
+              <div style={{ marginTop: 10 }}>
+                <div className="lbl">Sell them as</div>
+                <span className="seg" style={{ width: 'fit-content' }} role="group" aria-label="Sell them as">
+                  {sellAsChoices(chosen).map((c) => (
+                    <button
+                      key={c.as}
+                      type="button"
+                      aria-pressed={as === c.as}
+                      onClick={() => {
+                        setSellAs(c.as)
+                        // How many there are changed, so the colors are said again.
+                        setColorSplit([])
+                      }}
+                    >
+                      {c.says}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            )}
             {dest.startsWith('shelf:') && (
               <ShelfColorSplit
                 shopId={ctx.shop.id}
                 colors={colors}
-                total={chosen.length}
+                total={sets.length || chosen.length}
                 split={colorSplit}
                 onSplit={setColorSplit}
                 onColorsChanged={async () => setColors(await listColors(ctx.shop.id))}
@@ -4432,13 +4489,16 @@ function SliceRuns({
 
   return (
     <div style={{ marginTop: 14 }}>
+      {/* Under "Plates and prints", a second bar saying Plates earns its place
+          only while there is something to explain or record. */}
+      {(!mine || detail.runs.length === 0 || ready.length > 1) && (
       <div className="sechead">
         <h4>Plates</h4>
-        <span className="sub">
+        {detail.runs.length === 0 && <span className="sub">
           {mine
             ? 'One per sliced file, newest print first. Record a plate when it comes off: the filament comes off the shelf and what came off goes to Made below.'
             : 'One per sliced file. When a plate comes off the bed, record it: its copies are marked printed and the filament comes off the shelf.'}
-        </span>
+        </span>}
         {canPrint(detail.phase, detail.facts.kind) && ready.length > 1 && (
           <button
             type="button"
@@ -4451,6 +4511,7 @@ function SliceRuns({
           </button>
         )}
       </div>
+      )}
 
       <div className="platelist" role="region" aria-label="Plates">
       {groups.map((g) => {
@@ -4468,11 +4529,19 @@ function SliceRuns({
         const runIds = new Set(runs.map((r) => r.id))
         const fixes = detail.parts.flatMap((p) => {
           const cs = new Set<number>()
-          for (const h of p.history) {
+          // Which print last failed each copy. A plate that failed and then
+          // printed clean says so in its own prints, so it is not also
+          // called a reprint (Chach, 22 Dec 2026: eight names in a yellow
+          // box under a set that came off clean).
+          const failedBy = new Map<number, string | null>()
+          // Oldest first: history arrives newest first.
+          for (const h of [...p.history].reverse()) {
+            if (h.toStatus === 'reprint') (h.copies ?? []).forEach((c) => failedBy.set(c, h.runId ?? null))
             if (h.sliceImportId && g.ids.includes(h.sliceImportId)) (h.copies ?? []).forEach((c) => cs.add(c))
-            if (h.runId && runIds.has(h.runId) && h.fromStatus === 'reprint') (h.copies ?? []).forEach((c) => cs.add(c))
+            if (h.runId && runIds.has(h.runId) && h.fromStatus === 'reprint')
+              (h.copies ?? []).forEach((c) => !runIds.has(failedBy.get(c) ?? '') && cs.add(c))
           }
-          return cs.size ? [`${p.label}, copy ${[...cs].sort((a, b) => a - b).join(' & ')}`] : []
+          return cs.size ? [{ label: `${p.label}, copy ${[...cs].sort((a, b) => a - b).join(' & ')}`, n: cs.size }] : []
         })
         // What this plate makes, by name -- the thread back to the build sheet.
         // Copies of one thing are one entry, and a long plate says its first
@@ -4482,6 +4551,12 @@ function SliceRuns({
           const all: { label: string; qty: number }[] = []
           for (const sec of detail.slices.find((x) => x.id === g.first.id)?.sections ?? [])
             all.push({ label: detail.parts.find((p) => p.id === sec.partId)?.label ?? sec.label, qty: Math.max(1, sec.qty ?? 1) })
+          // Several different pieces, one of each: the ending they share is
+          // said once, as in Prints to check.
+          if (all.length > 3 && all.every((x) => x.qty === 1) && new Set(all.map((x) => pieceName(x.label))).size === all.length) {
+            const named = plateName({ fileName: s.fileName, objects: all.map((x) => ({ ...x, estGrams: null })) })
+            if (named.from === 'plate') return [`${all.length} pieces: ${named.title}`]
+          }
           return all.length ? [piecesSummary(all)] : []
         })()
         // The print the heading speaks for: the latest -- and of a failed and
@@ -4504,6 +4579,235 @@ function SliceRuns({
               ? { cls: 'warn', text: `${printed} · ${toCheck} to check` }
               : { cls: 'ok', text: printed }
             : { cls: 'crit', text: `${mixed ? 'last print ' : ''}${latest.outcome === 'failed' ? 'failed' : 'stopped part way'}${mixed}` }
+        // The form for a new print, or for correcting one: a correction opens
+        // under the print it is about, not below all of them.
+        const printForm = openId === s.id && form && (
+              <div className="gatebox" style={{ marginTop: 8 }}>
+                {correcting && (
+                  <div className="hint" style={{ marginTop: 0, marginBottom: 8 }}>
+                    <b>Correcting this print</b> — the machine and spool stay; the filament on hand moves by the difference.
+                  </div>
+                )}
+                {!correcting && (
+                <div className="grid3">
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-printer-${s.id}`}>
+                      Machine
+                    </label>
+                    <select
+                      id={`sr-printer-${s.id}`}
+                      value={form.printerId}
+                      onChange={(e) => setForm((f) => f && { ...f, printerId: e.target.value })}
+                    >
+                      <option value="">Pick one</option>
+                      {ctx.printers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-material-${s.id}`}>
+                      Material
+                    </label>
+                    <select
+                      id={`sr-material-${s.id}`}
+                      value={form.materialId ?? ''}
+                      onChange={(e) =>
+                        setForm((f) => f && { ...f, materialId: e.target.value || null })
+                      }
+                    >
+                      <option value="">Not recorded</option>
+                      {ctx.materials.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-when-${s.id}`}>
+                      Started
+                    </label>
+                    <input
+                      id={`sr-when-${s.id}`}
+                      type="date"
+                      value={form.startedAt ?? ''}
+                      onChange={(e) =>
+                        setForm((f) => f && { ...f, startedAt: e.target.value || null })
+                      }
+                    />
+                  </div>
+                </div>
+                )}
+                <div className="grid3">
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-units-${s.id}`}>
+                      {unit} off the spool
+                    </label>
+                    <input
+                      id={`sr-units-${s.id}`}
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={form.unitsUsed || ''}
+                      onChange={(e) =>
+                        setForm((f) => f && { ...f, unitsUsed: Number(e.target.value) || 0 })
+                      }
+                    />
+                  </div>
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-hours-${s.id}`}>
+                      Machine time
+                    </label>
+                    <HoursInput
+                      id={`sr-hours-${s.id}`}
+                      label="Machine time"
+                      value={form.hours}
+                      onChange={(hours) => setForm((f) => f && { ...f, hours: hours ?? 0 })}
+                    />
+                  </div>
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-outcome-${s.id}`}>
+                      How it went
+                    </label>
+                    <select
+                      id={`sr-outcome-${s.id}`}
+                      value={form.outcome}
+                      onChange={(e) =>
+                        setForm((f) => f && { ...f, outcome: e.target.value as RunOutcome })
+                      }
+                    >
+                      <option value="success">Came off clean</option>
+                      <option value="failed">Failed</option>
+                      <option value="cancelled">Canceled part way</option>
+                    </select>
+                  </div>
+                </div>
+                {mine && form.outcome === 'success' && results.length > 1 && (
+                  <ObjectResults
+                    id={`sr-obj-${s.id}`}
+                    results={results}
+                    unit={unit}
+                    onChange={(r) => {
+                      setResults(r)
+                      // What left the spool: what came off at the file's
+                      // grams, what failed at what it weighed.
+                      setForm((f) => f && { ...f, unitsUsed: Math.round(gramsUsed(r)) })
+                    }}
+                  />
+                )}
+                {(form.outcome !== 'success' || (mine && results.some((r) => r.failed))) && (
+                  <div className="fld">
+                    <label className="lbl" htmlFor={`sr-why-${s.id}`}>
+                      What went wrong
+                    </label>
+                    <input
+                      id={`sr-why-${s.id}`}
+                      value={form.failureReason ?? ''}
+                      placeholder="Warped off the plate, clog, power cut…"
+                      onChange={(e) =>
+                        setForm((f) => f && { ...f, failureReason: e.target.value || null })
+                      }
+                    />
+                  </div>
+                )}
+                {form.outcome !== 'success' && !mine && !correcting && s.sections.length > 1 && (
+                  <CameOffOk
+                    id={`sr-ok-${s.id}`}
+                    objects={s.sections.map((sec) => ({
+                      key: sec.id,
+                      label: sec.qty > 1 ? `${sec.label} ×${sec.qty}` : sec.label,
+                      part: detail.parts.find((x) => x.id === sec.partId)?.label ?? '',
+                    }))}
+                    ok={okParts}
+                    onChange={setOkParts}
+                  />
+                )}
+                {form.outcome !== 'success' && (
+                  <StoppedPrint
+                    ctx={ctx}
+                    slice={s}
+                    unit={unit}
+                    onApply={(hours, units, note) =>
+                      setForm((f) => f && { ...f, hours, unitsUsed: units, note })
+                    }
+                  />
+                )}
+                {correcting && form.outcome !== 'success' && runMarks(detail.parts, correcting.id).length > 0 && (
+                  <label
+                    className="hint"
+                    style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={markParts}
+                      onChange={(e) => setMarkParts(e.target.checked)}
+                    />
+                    Mark the copies this print marked printed as failed —{' '}
+                    {runMarks(detail.parts, correcting.id)
+                      .map((m) => `${m.label} ${m.copies.map((c) => `#${c}`).join(', ')}`)
+                      .join('; ')}
+                  </label>
+                )}
+                {!correcting && form.outcome !== 'success' && pendingPartsOf(s.id).length > 0 && (
+                  <label
+                    className="hint"
+                    style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={markParts}
+                      onChange={(e) => setMarkParts(e.target.checked)}
+                    />
+                    Mark the copies this plate was printing as failed — the reason goes with them, and
+                    each gets New file / Skip / Not printed on the build sheet
+                  </label>
+                )}
+                {!correcting && form.outcome === 'success' && pendingPartsOf(s.id).length > 0 && (
+                  <label
+                    className="hint"
+                    style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={markParts}
+                      onChange={(e) => setMarkParts(e.target.checked)}
+                    />
+                    Mark the {pendingPartsOf(s.id).length} part
+                    {pendingPartsOf(s.id).length === 1 ? '' : 's'} on this plate as printed — one
+                    plate is one print, and they all came off together
+                  </label>
+                )}
+                <div className="btnrow" style={{ alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={saving || !form.printerId}
+                    onClick={() => void record()}
+                  >
+                    {correcting ? 'Save the correction' : 'Record it'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={saving}
+                    onClick={() => {
+                      setOpenId(null)
+                      setForm(null)
+                      setCorrecting(null)
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <span className="hint" style={{ marginTop: 0 }}>
+                    {!correcting &&
+                      'These are the file’s numbers — change them to what the machine actually used if you know better. Recording takes the material off the shelf.'}
+                  </span>
+                </div>
+              </div>
+            )
         return (
           <div className={`plate ${status.cls === 'ok' ? 'done' : ''}`.trim()} key={s.id} data-testid={`plate-${s.id}`} data-plate-ids={g.ids.join(' ')}>
             <div className="platehead">
@@ -4528,8 +4832,8 @@ function SliceRuns({
                   {status.text}
                 </span>
                 {fixes.length > 0 && (
-                  <span className="chip" style={{ color: 'var(--warn)' }} title="A replacement file for a failed copy.">
-                    reprint · {fixes.join('; ')}
+                  <span className="chip" style={{ color: 'var(--warn)' }} title={`Printed again after failing: ${fixes.map((f) => f.label).join('; ')}`}>
+                    {fixes.length === 1 ? `reprint · ${fixes[0].label}` : `reprint of ${fixes.reduce((a, f) => a + f.n, 0)} failed copies`}
                   </span>
                 )}
                 {/* The three things to see at a glance: when it printed, how
@@ -4554,13 +4858,9 @@ function SliceRuns({
                           : '—'}
                     </b>
                   </span>
-                  {runs.length > 1 && (
-                    <span>
-                      <i>Prints</i>
-                      <b>{runs.length}</b>
-                    </span>
-                  )}
                 </div>
+                <details className="platefile">
+                  <summary>File details</summary>
                 {makes.length > 0 && <span className="plfile">{s.fileName}</span>}
                 <span className="plmeta">
                   {s.slicedAt ? `sliced ${s.slicedAt.slice(0, 10)} · ` : ''}
@@ -4572,18 +4872,8 @@ function SliceRuns({
                   {g.uploads > 1 ? ` · uploaded ${g.uploads} times — counted once` : ''}
                   {s.keptBytes != null ? ` · ${mb(s.keptBytes)} kept` : ''}
                 </span>
-                {s.keptBytes == null && (
-                  <span
-                    className="chip"
-                    style={{ color: 'var(--warn)' }}
-                    title="Only what this file said was kept, not the file. Imports from here on keep the file itself; re-import it to store a copy."
-                  >
-                    file not stored
-                  </span>
-                )}
-              </div>
-              {openId !== s.id && (
-                <div className="btnrow" style={{ margin: 0 }}>
+                {openId !== s.id && (
+                <div className="btnrow" style={{ marginTop: 6 }}>
                   {s.keptBytes != null && (
                     <button
                       type="button"
@@ -4609,16 +4899,6 @@ function SliceRuns({
                   >
                     Sort parts
                   </button>
-                  {canPrint(detail.phase, detail.facts.kind) && (
-                    <button
-                      type="button"
-                      className={`btn sm ${runs.length ? '' : 'primary'}`}
-                      disabled={busy || saving}
-                      onClick={() => open(s)}
-                    >
-                      {runs.length ? 'Print it again' : 'This print happened'}
-                    </button>
-                  )}
                   {/* Removing an import is allowed and deliberately small.
                       A file imported onto the wrong project is the common
                       case, and the runs recorded from it STAY -- the print
@@ -4634,8 +4914,33 @@ function SliceRuns({
                     aria-label={`Remove the file ${s.fileName}`}
                     onClick={() => setRemoving(removing === s.id ? null : s.id)}
                   >
-                    remove
+                    remove this file
                   </button>
+                </div>
+                )}
+                </details>
+                {s.keptBytes == null && (
+                  <span
+                    className="chip"
+                    style={{ color: 'var(--warn)' }}
+                    title="Only what this file said was kept, not the file. Imports from here on keep the file itself; re-import it to store a copy."
+                  >
+                    file not stored
+                  </span>
+                )}
+              </div>
+              {openId !== s.id && (
+                <div className="btnrow" style={{ margin: 0 }}>
+                  {canPrint(detail.phase, detail.facts.kind) && (
+                    <button
+                      type="button"
+                      className={`btn sm ${runs.length ? '' : 'primary'}`}
+                      disabled={busy || saving}
+                      onClick={() => open(s)}
+                    >
+                      {runs.length ? 'Print it again' : 'This print happened'}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -4812,8 +5117,8 @@ function SliceRuns({
             {runs.length > 0 && (
               <div className="plateprints" role="list" aria-label={`Prints of ${s.fileName}`}>
                 {runs.map((r) => (
+                  <Fragment key={r.id}>
                   <PrintLine
-                    key={r.id}
                     run={r}
                     photo={photoRefs[r.id] ? <PrintPhotoLink ctx={ctx} inboxId={photoRefs[r.id]} /> : null}
                     parts={detail.parts}
@@ -4849,11 +5154,12 @@ function SliceRuns({
                       }
                     }}
                   />
+                  {correcting?.id === r.id && printForm}
+                  </Fragment>
                 ))}
                 {runs.length > 1 && (
                   <div className="plmeta">
-                    {Math.round(used)} {ctx.materials.find((m) => m.id === s.materialId)?.unit ?? 'g'} ·{' '}
-                    {fmtHours(hours)} across {runs.length} prints{failed ? `, ${failed} that did not finish` : ''}
+                    Total {Math.round(used)} {ctx.materials.find((m) => m.id === s.materialId)?.unit ?? 'g'} · {fmtHours(hours)}
                   </div>
                 )}
               </div>
@@ -4885,238 +5191,7 @@ function SliceRuns({
               )
             })()}
 
-            {openId === s.id && form && (
-              <div className="gatebox" style={{ marginTop: 8 }}>
-                {correcting && (
-                  <div className="hint" style={{ marginTop: 0, marginBottom: 8 }}>
-                    <b>Correcting the print recorded{correcting.startedAt ? ` ${correcting.startedAt.slice(0, 10)}` : ''}</b>{' '}
-                    — {Math.round(correcting.unitsUsed ?? 0)} {unit} · {fmtHours(correcting.hours ?? 0)} ·{' '}
-                    {correcting.outcome === 'success' ? 'came off clean' : correcting.outcome === 'failed' ? 'failed' : 'stopped part way'}.
-                    The machine and spool stay; the shelf moves by the difference.
-                  </div>
-                )}
-                <div className="grid3">
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-printer-${s.id}`}>
-                      Machine
-                    </label>
-                    <select
-                      id={`sr-printer-${s.id}`}
-                      disabled={!!correcting}
-                      value={form.printerId}
-                      onChange={(e) => setForm((f) => f && { ...f, printerId: e.target.value })}
-                    >
-                      <option value="">Pick one</option>
-                      {ctx.printers.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-material-${s.id}`}>
-                      Material
-                    </label>
-                    <select
-                      id={`sr-material-${s.id}`}
-                      disabled={!!correcting}
-                      value={form.materialId ?? ''}
-                      onChange={(e) =>
-                        setForm((f) => f && { ...f, materialId: e.target.value || null })
-                      }
-                    >
-                      <option value="">Not recorded</option>
-                      {ctx.materials.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-when-${s.id}`}>
-                      Started
-                    </label>
-                    <input
-                      id={`sr-when-${s.id}`}
-                      disabled={!!correcting}
-                      type="date"
-                      value={form.startedAt ?? ''}
-                      onChange={(e) =>
-                        setForm((f) => f && { ...f, startedAt: e.target.value || null })
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="grid3">
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-units-${s.id}`}>
-                      {unit} off the spool
-                    </label>
-                    <input
-                      id={`sr-units-${s.id}`}
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={form.unitsUsed || ''}
-                      onChange={(e) =>
-                        setForm((f) => f && { ...f, unitsUsed: Number(e.target.value) || 0 })
-                      }
-                    />
-                  </div>
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-hours-${s.id}`}>
-                      Machine time
-                    </label>
-                    <HoursInput
-                      id={`sr-hours-${s.id}`}
-                      label="Machine time"
-                      value={form.hours}
-                      onChange={(hours) => setForm((f) => f && { ...f, hours: hours ?? 0 })}
-                    />
-                  </div>
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-outcome-${s.id}`}>
-                      How it went
-                    </label>
-                    <select
-                      id={`sr-outcome-${s.id}`}
-                      value={form.outcome}
-                      onChange={(e) =>
-                        setForm((f) => f && { ...f, outcome: e.target.value as RunOutcome })
-                      }
-                    >
-                      <option value="success">Came off clean</option>
-                      <option value="failed">Failed</option>
-                      <option value="cancelled">Canceled part way</option>
-                    </select>
-                  </div>
-                </div>
-                {mine && form.outcome === 'success' && results.length > 1 && (
-                  <ObjectResults
-                    id={`sr-obj-${s.id}`}
-                    results={results}
-                    unit={unit}
-                    onChange={(r) => {
-                      setResults(r)
-                      // What left the spool: what came off at the file's
-                      // grams, what failed at what it weighed.
-                      setForm((f) => f && { ...f, unitsUsed: Math.round(gramsUsed(r)) })
-                    }}
-                  />
-                )}
-                {(form.outcome !== 'success' || (mine && results.some((r) => r.failed))) && (
-                  <div className="fld">
-                    <label className="lbl" htmlFor={`sr-why-${s.id}`}>
-                      What went wrong
-                    </label>
-                    <input
-                      id={`sr-why-${s.id}`}
-                      value={form.failureReason ?? ''}
-                      placeholder="Warped off the plate, clog, power cut…"
-                      onChange={(e) =>
-                        setForm((f) => f && { ...f, failureReason: e.target.value || null })
-                      }
-                    />
-                  </div>
-                )}
-                {form.outcome !== 'success' && !mine && !correcting && s.sections.length > 1 && (
-                  <CameOffOk
-                    id={`sr-ok-${s.id}`}
-                    objects={s.sections.map((sec) => ({
-                      key: sec.id,
-                      label: sec.qty > 1 ? `${sec.label} ×${sec.qty}` : sec.label,
-                      part: detail.parts.find((x) => x.id === sec.partId)?.label ?? '',
-                    }))}
-                    ok={okParts}
-                    onChange={setOkParts}
-                  />
-                )}
-                {form.outcome !== 'success' && (
-                  <StoppedPrint
-                    ctx={ctx}
-                    slice={s}
-                    unit={unit}
-                    onApply={(hours, units, note) =>
-                      setForm((f) => f && { ...f, hours, unitsUsed: units, note })
-                    }
-                  />
-                )}
-                {correcting && form.outcome !== 'success' && runMarks(detail.parts, correcting.id).length > 0 && (
-                  <label
-                    className="hint"
-                    style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={markParts}
-                      onChange={(e) => setMarkParts(e.target.checked)}
-                    />
-                    Mark the copies this print marked printed as failed —{' '}
-                    {runMarks(detail.parts, correcting.id)
-                      .map((m) => `${m.label} ${m.copies.map((c) => `#${c}`).join(', ')}`)
-                      .join('; ')}
-                  </label>
-                )}
-                {!correcting && form.outcome !== 'success' && pendingPartsOf(s.id).length > 0 && (
-                  <label
-                    className="hint"
-                    style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={markParts}
-                      onChange={(e) => setMarkParts(e.target.checked)}
-                    />
-                    Mark the copies this plate was printing as failed — the reason goes with them, and
-                    each gets New file / Skip / Not printed on the build sheet
-                  </label>
-                )}
-                {!correcting && form.outcome === 'success' && pendingPartsOf(s.id).length > 0 && (
-                  <label
-                    className="hint"
-                    style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={markParts}
-                      onChange={(e) => setMarkParts(e.target.checked)}
-                    />
-                    Mark the {pendingPartsOf(s.id).length} part
-                    {pendingPartsOf(s.id).length === 1 ? '' : 's'} on this plate as printed — one
-                    plate is one print, and they all came off together
-                  </label>
-                )}
-                <div className="btnrow" style={{ alignItems: 'center' }}>
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    disabled={saving || !form.printerId}
-                    onClick={() => void record()}
-                  >
-                    {correcting ? 'Save the correction' : 'Record it'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    disabled={saving}
-                    onClick={() => {
-                      setOpenId(null)
-                      setForm(null)
-                      setCorrecting(null)
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <span className="hint" style={{ marginTop: 0 }}>
-                    {correcting
-                      ? 'Saving changes the record in place: the spool gets back, or gives up, the difference.'
-                      : 'These are the file’s numbers — change them to what the machine actually used if you know better. Recording takes the material off the shelf.'}
-                  </span>
-                </div>
-              </div>
-            )}
+            {!correcting && printForm}
           </div>
         )
       })}
