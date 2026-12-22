@@ -16,6 +16,7 @@ import type { MaterialRef, PrinterRef, RateSet } from './pricing'
 import { osCurrency, osLocale } from './locale'
 import { fmtHours } from './duration'
 import type { ProgressPoint } from './gcodeWalk'
+import type { PieceSize } from './pieceSize'
 
 export interface Shop {
   id: string
@@ -1996,10 +1997,19 @@ export interface InboxRow {
   createdAt: string
   /** From the kept file, for the screen: the objects on the plate, and the
    *  slicer's estimate. Null when the file was not kept. */
-  objects: { label: string; qty: number; estGrams: number | null }[] | null
+  objects: PlateObjectSummary[] | null
   estMinutes: number | null
   estGrams: number | null
   materialText: string | null
+}
+
+/** One object on a kept plate. `sizes` is empty when the file gives no
+ *  outline, and missing when nobody has looked (kept before 22 Dec 2026). */
+export interface PlateObjectSummary {
+  label: string
+  qty: number
+  estGrams: number | null
+  sizes?: PieceSize[]
 }
 
 export interface InboxAddInput {
@@ -2030,10 +2040,10 @@ export function parseJsonObject<T extends object>(text: string | null | undefine
 
 /** The slice summary an inbox row shows, read from a kept file's payload. */
 export function inboxFileSummary(payload: string | null | undefined): Pick<InboxRow, 'objects' | 'estMinutes' | 'estGrams' | 'materialText'> {
-  const p = parseJsonObject<Partial<SliceImportInput>>(payload)
+  const p = parseJsonObject<Partial<Omit<SliceImportInput, 'sections'>> & { sections?: PlateObjectSummary[] }>(payload)
   if (!p.sections) return { objects: null, estMinutes: null, estGrams: null, materialText: null }
   return {
-    objects: p.sections.map((s) => ({ label: s.label, qty: Math.max(1, s.qty || 1), estGrams: s.estGrams ?? null })),
+    objects: p.sections.map((s) => ({ label: s.label, qty: Math.max(1, s.qty || 1), estGrams: s.estGrams ?? null, ...(s.sizes ? { sizes: s.sizes } : {}) })),
     estMinutes: p.estMinutes ?? null,
     estGrams: p.estGrams ?? null,
     materialText: p.materialText ?? null,

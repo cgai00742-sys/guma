@@ -977,6 +977,9 @@ export async function setAssemblyHardware(shopId: string, assemblyId: string, it
 export async function saveInboxFile(shopId: string, fileName: string, sha1: string, payload: string, summary: string): Promise<string> {
   return (await backend()).saveInboxFile(shopId, fileName, sha1, payload, summary)
 }
+export async function setInboxFileSummary(shopId: string, fileId: string, summary: string): Promise<void> {
+  return (await backend()).setInboxFileSummary(shopId, fileId, summary)
+}
 export async function inboxFilePayload(shopId: string, fileId: string): Promise<string | null> {
   return (await backend()).inboxFilePayload(shopId, fileId)
 }

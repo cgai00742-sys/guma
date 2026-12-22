@@ -13,11 +13,15 @@
  * project whose title names one scale is never guessed for a plate at
  * another.
  *
+ * Names can be wrong too, so the pieces are also measured (22 Dec 2026): the
+ * same piece at 1:740k and at 1:900k differs in size by exactly that much,
+ * and a print whose size does not fit its name goes by its size.
+ *
  * Pure functions: the screen, the project page and guma-mcp all ask here, so
  * they cannot disagree.
  */
 import type { InboxRow } from './data.types'
-import { scaleIn, scalesClash as clash, withScale } from './families'
+import { cleanScale, scaleIn, scaleOrder, scalesClash as clash, withScale } from './families'
 import { nameFromFile } from './sortParts'
 
 /** Lower case, without accents or ʻokina: "Hawaiʻi", "Hawai’i" and "Hawaii" are one. */
@@ -56,7 +60,10 @@ const withoutScale = (s: string) => withScale(s, ' ').replace(/\s+/g, ' ').trim(
 const pieceKey = (label: string) => fold(tidy(label)).replace(/\s+/g, ' ')
 const shapeKey = (label: string) => fold(withoutScale(tidy(label)))
 
-type Plate = Pick<InboxRow, 'fileName' | 'objects'>
+type Plate = Pick<InboxRow, 'fileName' | 'objects'> & {
+  /** The scale the pieces measure, when their names say another or none. */
+  measuredScale?: string | null
+}
 
 /** The objects whose names mean something. None when the file had no labels
  *  (Guma then names its one object after the file) or only CAD defaults. */
@@ -83,6 +90,8 @@ export interface PlateName {
   scale: string | null
   /** The scale the file name gives, when the plate is another one. */
   fileScale: string | null
+  /** The scale the pieces are named for, when they measure another one. */
+  namedScale: string | null
 }
 
 /** "1-740k" in a name, written "1:740k". */
@@ -93,10 +102,13 @@ const scaleWritten = (s: string) => withScale(s, scaleIn(s) ?? '')
 export function plateName(p: Plate): PlateName {
   const pieces = namedPieces(p)
   const inFile = scaleIn(p.fileName)
-  if (!pieces.length) return { title: scaleWritten(nameFromFile(p.fileName)), from: 'file', scale: inFile, fileScale: null }
-  const scale = scaleOf(pieces)
+  if (!pieces.length) return { title: scaleWritten(nameFromFile(p.fileName)), from: 'file', scale: inFile, fileScale: null, namedScale: null }
+  const named = scaleOf(pieces)
+  const scale = p.measuredScale ?? named
   const fileScale = clash(scale, inFile) ? inFile : null
-  if (pieces.length === 1) return { title: scaleWritten(pieces[0]), from: 'plate', scale, fileScale }
+  const namedScale = clash(scale, named) ? named : null
+  const sized = (title: string) => (namedScale ? withScale(title, scale!) : title)
+  if (pieces.length === 1) return { title: sized(scaleWritten(pieces[0])), from: 'plate', scale, fileScale, namedScale }
   // The ending every piece shares is said once.
   const split = pieces.map((x) => x.split(/\s+/))
   let tail = 0
@@ -108,11 +120,69 @@ export function plateName(p: Plate): PlateName {
   const shared = tail ? scaleWritten(split[0].slice(-tail).join(' ')) : ''
   const more = short.length - 3
   return {
-    title: short.slice(0, 3).map(scaleWritten).join(', ') + (more > 0 ? ` +${more}` : '') + (shared ? ` · ${shared}` : ''),
+    title: sized(short.slice(0, 3).map(scaleWritten).join(', ') + (more > 0 ? ` +${more}` : '') + (shared ? ` · ${shared}` : '')),
     from: 'plate',
     scale,
     fileScale,
+    namedScale,
   }
+}
+
+/** How much two measurements of one piece may differ and still agree. The
+ *  real 1:740k, 1:900k and 1:465k islands agree within half a percent. */
+const SAME = 0.03
+const near = (a: number, b: number) => Math.abs(a - b) <= SAME * Math.max(a, b)
+
+/** What is known of a piece's true size: how far across it would be at 1:1,
+ *  and its proportions, which no change of scale alters. */
+interface TrueSize {
+  across: number
+  shape: number
+}
+
+/**
+ * True sizes learned from approved prints whose pieces name their scale. A
+ * print on a project titled for another scale teaches nothing: its name is
+ * in doubt. Neither does a piece whose prints disagree with each other
+ * (null): Guma cannot tell which of them is named wrongly.
+ */
+function trueSizes(all: InboxRow[], jobs: GuessJob[]): Map<string, TrueSize | null> {
+  const titles = new Map(jobs.map((j) => [j.jobId, j.title]))
+  const known = new Map<string, TrueSize | null>()
+  for (const r of all) {
+    if (r.status !== 'approved' || !r.decision.jobId) continue
+    for (const o of r.objects ?? []) {
+      const scale = scaleIn(o.label)
+      if (!scale || o.sizes?.length !== 1 || !tellingWords(o.label).length || clash(scale, scaleIn(titles.get(r.decision.jobId) ?? ''))) continue
+      const size: TrueSize = { across: o.sizes[0].across * scaleOrder(scale), shape: o.sizes[0].short / o.sizes[0].long }
+      const had = known.get(shapeKey(o.label))
+      if (had === undefined) known.set(shapeKey(o.label), size)
+      else if (had && !(near(had.across, size.across) && near(had.shape, size.shape))) known.set(shapeKey(o.label), null)
+    }
+  }
+  return known
+}
+
+/** The scale each piece measures, by label, for those Guma knows the true
+ *  size of. A piece in agreement with its name gets the name's scale; any
+ *  other, the nearest scale the shop uses, or its own to the thousand. */
+function measuredScales(p: Plate, known: Map<string, TrueSize | null>, used: string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const o of p.objects ?? []) {
+    const real = known.get(shapeKey(o.label))
+    // Under a centimetre, rounding is too large a share of the size.
+    if (!real || o.sizes?.length !== 1 || o.sizes[0].across < 10 || !near(real.shape, o.sizes[0].short / o.sizes[0].long)) continue
+    const n = real.across / o.sizes[0].across
+    const named = scaleIn(o.label)
+    const off = (s: string) => Math.abs(scaleOrder(s) - n) / n
+    const closest = [...used].sort((a, b) => off(a) - off(b))[0]
+    const step = n >= 1e4 ? 1e3 : 1
+    out.set(
+      o.label,
+      named && near(n, scaleOrder(named)) ? named : closest && off(closest) <= 0.01 ? closest : cleanScale(`1:${Math.round(n / step) * step}`)!,
+    )
+  }
+  return out
 }
 
 /** The plate is one size and the project's title says another. `twin` is
@@ -233,6 +303,10 @@ export function guessProject(p: Plate, jobs: GuessJob[], filed: FiledPlate[]): P
 export interface GuessedRow extends InboxRow {
   /** What to call a project started for this print. */
   newTitle: string
+  measuredScale: string | null
+  /** Pieces that measure another scale than the rest of the plate or their
+   *  own name says, by label: one island of the wrong size in a set. */
+  oddSizes: Record<string, string>
 }
 
 /** Waiting prints with today's guess in place of the one made when each
@@ -240,9 +314,19 @@ export interface GuessedRow extends InboxRow {
  *  guess stands when there is none now, unless it is the wrong size. A print
  *  already given a project keeps what it had. */
 export function withGuesses(all: InboxRow[], jobs: GuessJob[]): GuessedRow[] {
+  const known = trueSizes(all, jobs)
+  const names = [...jobs.map((j) => j.title), ...all.flatMap((r) => (r.objects ?? []).map((o) => o.label))]
+  const used = [...new Set(names.map(scaleIn).filter((s): s is string => !!s))]
   return all
     .filter((r) => r.status === 'new')
-    .map((r) => {
+    .map((waiting) => {
+      const scales = measuredScales(waiting, known, used)
+      const one = new Set(scales.values())
+      const wrong = [...scales].filter(([label, scale]) => scaleIn(label) !== scale)
+      // The whole plate is another size when every piece measured says so,
+      // and that is most of them; otherwise it is only those pieces.
+      const whole = one.size === 1 && wrong.length === scales.size && wrong.length * 2 >= (waiting.objects?.length ?? 0)
+      const r = { ...waiting, measuredScale: whole ? [...one][0] : null, oddSizes: whole ? {} : Object.fromEntries(wrong) }
       const g = guessProject(r, jobs, filedFrom(all.filter((x) => x.id !== r.id)))
       const row = { ...r, newTitle: g.newTitle }
       if (r.decision.jobId) return row

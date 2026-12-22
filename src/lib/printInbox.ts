@@ -17,9 +17,9 @@
  * the dispatcher.
  */
 import type * as Local from './data.local'
-import type { InboxAddInput, InboxDecision, InboxObjectCall, InboxRow, ItemPlace, ShopContext, SliceImportInput, SliceImportRow } from './data.types'
+import type { InboxAddInput, InboxDecision, InboxObjectCall, InboxRow, ItemPlace, PlateObjectSummary, ShopContext, SliceImportInput, SliceImportRow } from './data.types'
 import { parseJsonObject, placeOf } from './data.types'
-import { parseSliceFile, matchMaterial, matchPrinter, type SliceFileLike } from './sliceImport'
+import { parseSliceFile, pieceSizes, matchMaterial, matchPrinter, type SliceFileLike } from './sliceImport'
 import { fileExtras } from './fileExtras'
 import { packFile, unpackFile } from './sliceFile'
 import { filedFrom, guessProject, plateName, withGuesses } from './plateName'
@@ -32,6 +32,7 @@ export type InboxApi = RecordApi &
     | 'listInbox'
     | 'inboxFilePayload'
     | 'saveInboxFile'
+    | 'setInboxFileSummary'
     | 'addInboxItem'
     | 'setInboxStatus'
     | 'inboxForRun'
@@ -50,10 +51,17 @@ async function sha1(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+/** The objects on a plate, with the size each one was sliced at. A file
+ *  whose outlines cannot be read still has its objects. */
+async function objectsWithSizes(p: Pick<SliceImportInput, 'fileName' | 'sections'>, bytes: Uint8Array | null): Promise<PlateObjectSummary[]> {
+  const sizes = bytes ? await pieceSizes(p.fileName, bytes).catch(() => null) : null
+  return p.sections.map((s) => ({ label: s.label, qty: s.qty, estGrams: s.estGrams, sizes: sizes?.get(s.label) ?? [] }))
+}
+
 /** What an Inbox row shows without unpacking the file. */
-function summaryOf(p: SliceImportInput): string {
+function summaryOf(p: SliceImportInput, sections: PlateObjectSummary[]): string {
   return JSON.stringify({
-    sections: p.sections.map((s) => ({ label: s.label, qty: s.qty, estGrams: s.estGrams })),
+    sections,
     estMinutes: p.estMinutes,
     estGrams: p.estGrams,
     materialText: p.materialText,
@@ -66,7 +74,7 @@ export async function keepInboxFile(
   ctx: ShopContext,
   api: Pick<InboxApi, 'saveInboxFile'>,
   file: SliceFileLike & { arrayBuffer(): Promise<ArrayBuffer> },
-): Promise<{ fileId: string; fileName: string; payload: SliceImportInput }> {
+): Promise<{ fileId: string; fileName: string; payload: SliceImportInput; objects: PlateObjectSummary[] }> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const read = await parseSliceFile(file)
   const extras = await fileExtras(file).catch(() => ({ thumbnail: null, slicedAt: null }))
@@ -86,8 +94,35 @@ export async function keepInboxFile(
     slicedAt: extras.slicedAt,
     sections: read.sections.map((s) => ({ label: s.label, qty: s.qty, estMinutes: s.estMinutes, estGrams: s.estGrams, material: s.material })),
   }
-  const fileId = await api.saveInboxFile(ctx.shop.id, read.fileName, await sha1(bytes), JSON.stringify(payload), summaryOf(payload))
-  return { fileId, fileName: read.fileName, payload }
+  const objects = await objectsWithSizes(payload, bytes)
+  const fileId = await api.saveInboxFile(ctx.shop.id, read.fileName, await sha1(bytes), JSON.stringify(payload), summaryOf(payload, objects))
+  return { fileId, fileName: read.fileName, payload, objects }
+}
+
+/**
+ * Measure the plates kept before Guma read sizes, once each, from the copy
+ * it kept. One at a time: a payload is the whole file. True when any was
+ * measured, so the screen knows to read the list again.
+ */
+export async function measureKeptFiles(
+  shopId: string,
+  api: Pick<InboxApi, 'inboxFilePayload' | 'setInboxFileSummary'>,
+  rows: Pick<InboxRow, 'fileId' | 'objects'>[],
+): Promise<boolean> {
+  const todo = new Set(rows.filter((r) => r.fileId && r.objects?.some((o) => !o.sizes)).map((r) => r.fileId!))
+  let any = false
+  for (const id of todo) {
+    try {
+      const payload = parseJsonObject<SliceImportInput>(await api.inboxFilePayload(shopId, id))
+      if (!payload.sections) continue
+      const bytes = payload.file ? await unpackFile(payload.file.content) : null
+      await api.setInboxFileSummary(shopId, id, summaryOf(payload, await objectsWithSizes(payload, bytes)))
+      any = true
+    } catch {
+      // A size is a help, not a need: the print is still there to check.
+    }
+  }
+  return any
 }
 
 export interface Suggestion {
@@ -438,7 +473,7 @@ async function keepFromPlate(ctx: ShopContext, api: InboxApi, slice: SliceImport
     slicedAt: slice.slicedAt,
     sections: slice.sections.map((s) => ({ label: s.label, qty: s.qty, estMinutes: s.estMinutes, estGrams: s.estGrams, material: s.material ?? null })),
   }
-  return api.saveInboxFile(ctx.shop.id, slice.fileName, await sha1(bytes), JSON.stringify(payload), summaryOf(payload))
+  return api.saveInboxFile(ctx.shop.id, slice.fileName, await sha1(bytes), JSON.stringify(payload), summaryOf(payload, await objectsWithSizes(payload, bytes)))
 }
 
 export interface PrinterLogPrint {
@@ -472,7 +507,7 @@ export async function addPrinterLogPrint(
   print: PrinterLogPrint,
 ): Promise<{ id: string; existed: boolean; adopted: boolean; suggestion: Suggestion; fileName: string; plate: string }> {
   const kept = await keepInboxFile(ctx, api, file)
-  const objects = kept.payload.sections.map((s) => ({ label: s.label, qty: s.qty, estGrams: s.estGrams }))
+  const { objects } = kept
   const plate = plateName({ fileName: kept.fileName, objects }).title
   const all = await api.listInbox(ctx.shop.id, 'all')
   const same = all.find((r) => r.sourceRef === print.sourceRef)

@@ -36,7 +36,7 @@ describe('scaleIn', () => {
 
 describe('plateName', () => {
   it('goes by the object, and says when the file name is another size (job 196)', () => {
-    expect(plateName(HAWAII_740)).toEqual({ title: 'Hawaiʻi PLATE 1:740k', from: 'plate', scale: '1:740k', fileScale: '1:450k' })
+    expect(plateName(HAWAII_740)).toEqual({ title: 'Hawaiʻi PLATE 1:740k', from: 'plate', scale: '1:740k', fileScale: '1:450k', namedScale: null })
   })
   it('lists several pieces, saying what they share once', () => {
     expect(plateName(plate('x.bgcode', ...islands('1-740k'))).title).toBe('Lānaʻi, Oʻahu, Kahoʻolawe +2 · PIECE 1:740k')

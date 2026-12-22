@@ -23,6 +23,7 @@
  *    the note on job_actuals in the migration that lands with this.
  */
 
+import { sizeOfOutline, type PieceSize } from './pieceSize'
 import { bgcodeText, walkGcode, type GcodeWalk, type ProgressPoint } from './gcodeWalk'
 
 export type SliceKind = '3mf' | '3mf-model' | 'gcode'
@@ -764,9 +765,8 @@ function prusaModel(code: string | undefined): string | null {
  * So the moves themselves (heatshrink + meatpack) are never decoded --
  * reading stops at the first G-code block.
  */
-async function parseBgcode(buf: ArrayBuffer, fileName: string): Promise<SliceFile> {
-  const u8 = new Uint8Array(buf)
-  const dv = new DataView(buf)
+async function bgcodeMeta(u8: Uint8Array): Promise<Record<number, Record<string, string>>> {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
   const N = u8.length
   if (N < 10 || decode(u8.subarray(0, 4)) !== 'GCDE')
     throw new Error("That file isn't binary G-code — export it again from PrusaSlicer.")
@@ -793,27 +793,55 @@ async function parseBgcode(buf: ArrayBuffer, fileName: string): Promise<SliceFil
       // heatshrink is only ever used on G-code blocks; skip anything else.
     }
   }
-  const kv = (src: string | undefined) => {
+  const kv = (src: string) => {
     const out: Record<string, string> = {}
-    for (const line of (src ?? '').split(/\r?\n/)) {
+    for (const line of src.split(/\r?\n/)) {
       const i = line.indexOf('=')
       if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim()
     }
     return out
   }
-  const printer = kv(meta[3])
-  const print = { ...kv(meta[2]), ...kv(meta[3]), ...kv(meta[4]) }
+  return Object.fromEntries(Object.entries(meta).map(([type, text]) => [type, kv(text)]))
+}
+
+/** The objects as the printer lists them, to cancel one: name and outline. */
+function listedObjects(printer: Record<string, string> | undefined): { name: string; polygon?: unknown }[] {
+  try {
+    const info = JSON.parse(printer?.objects_info ?? '{}') as { objects?: { name?: string; polygon?: unknown }[] }
+    return (info.objects ?? []).filter((o): o is { name: string; polygon?: unknown } => !!o.name)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * How big each object on the plate is, by its label. A label holds each
+ * different size once: two cylinders of one name can be different lengths.
+ * Only PrusaSlicer's binary G-code is read; anything else gives none.
+ */
+export async function pieceSizes(fileName: string, bytes: Uint8Array): Promise<Map<string, PieceSize[]>> {
+  const out = new Map<string, PieceSize[]>()
+  if (!/\.bgcode$/i.test(fileName)) return out
+  for (const o of listedObjects((await bgcodeMeta(bytes))[3])) {
+    const size = sizeOfOutline(o.polygon)
+    if (!size) continue
+    const label = cleanLabel(o.name)
+    const had = out.get(label) ?? []
+    if (!had.some((s) => Math.abs(s.across - size.across) < 0.5)) out.set(label, [...had, size])
+  }
+  return out
+}
+
+async function parseBgcode(buf: ArrayBuffer, fileName: string): Promise<SliceFile> {
+  const u8 = new Uint8Array(buf)
+  const meta = await bgcodeMeta(u8)
+  const printer = meta[3] ?? {}
+  const print = { ...meta[2], ...meta[3], ...meta[4] }
   if (!meta[3] && !meta[4]) throw new Error('No print information found in this binary G-code.')
 
   const notes: string[] = []
   // Object names, from the list the printer uses to cancel objects.
-  let names: string[] = []
-  try {
-    const info = JSON.parse(printer.objects_info ?? '{}') as { objects?: { name?: string }[] }
-    names = (info.objects ?? []).map((o) => o.name ?? '').filter(Boolean)
-  } catch {
-    /* fall through to a single section */
-  }
+  const names = listedObjects(printer).map((o) => o.name)
   let sections: SliceSection[]
   if (names.length) sections = aggregate(names)
   else {

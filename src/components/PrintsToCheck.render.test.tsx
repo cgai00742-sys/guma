@@ -116,3 +116,38 @@ it('names the print by its plate, warns on the wrong size, and starts the right 
   expect(await other.findByRole('button', { name: 'use Hawai’i Set 1:740k' })).toBeDefined()
   expect(screen.getByText(/1 other print looks like Hawai’i Set 1:740k/)).toBeDefined()
 })
+
+it('measures prints kept before Guma read sizes, and shows each piece\'s', async () => {
+  currentDb = freshDb()
+  vi.resetModules()
+  const data = await import('../lib/data')
+  const { packFile } = await import('../lib/sliceFile')
+  const shopId = await data.setupShop({
+    shop: SHOP,
+    rates: RATES,
+    printer: { name: 'Prusa XL', model: 'XL 5T', tech: 'fdm', rate_hourly: 9, wear_hourly: 3, watts: 350 },
+    materials: [{ name: 'PLA', kind: 'PLA', swatch: '#5A6B7C', unit: 'g', cost_per_unit: 0.095 }],
+    fullName: 'Anke Roth',
+  } as never)
+  const ctx = await data.loadShopContext()
+  const fileName = 'maui-top_prusa-xl.bgcode'
+  const sections = [{ label: 'Maui LAND STANDALONE 3x', qty: 1, estMinutes: 454, estGrams: 73, material: 'PLA' }]
+  const file = await packFile(new Uint8Array(readFileSync(join(here, '../../samples', fileName))))
+  const fileId = await data.saveInboxFile(shopId, fileName, 'abc', JSON.stringify({ file, fileName, sections }), JSON.stringify({ sections, estGrams: 73 }))
+  const { id } = await data.addInboxItem(shopId, {
+    sourceRef: 'connect:x:1', printerId: null, fileId, fileName, startedAt: null, endedAt: '2026-12-09T10:00:00-10:00',
+    state: 'finished', minutes: 454, facts: { job: 1 }, suggestedJobId: null, suggestReason: null,
+  })
+  const { PrintsToCheck } = await import('./PrintsToCheck')
+  render(
+    <MemoryRouter>
+      <PrintsToCheck ctx={ctx} />
+    </MemoryRouter>,
+  )
+  const card = within(await screen.findByTestId(`inbox-${id}`))
+  expect(await card.findByText(/^\d+ mm across$/)).toBeDefined()
+  // Kept, so the file is not opened again next time.
+  const [row] = await data.listInbox(shopId)
+  expect(row.objects![0].sizes).toHaveLength(1)
+  expect(row.estGrams).toBeNull()
+})

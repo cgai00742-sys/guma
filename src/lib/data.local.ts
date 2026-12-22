@@ -5868,6 +5868,12 @@ export async function saveInboxFile(shopId: string, fileName: string, sha1: stri
   return id
 }
 
+/** Replace what the screen shows of a kept file; the file is untouched. */
+export async function setInboxFileSummary(shopId: string, fileId: string, summary: string): Promise<void> {
+  const d = await db()
+  await d.execute('update print_inbox_files set summary = ? where id = ? and shop_id = ?', [summary, fileId, shopId])
+}
+
 /** The kept import for an Inbox file, or null. */
 export async function inboxFilePayload(shopId: string, fileId: string): Promise<string | null> {
   const d = await db()

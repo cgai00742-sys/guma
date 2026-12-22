@@ -38,6 +38,7 @@ import * as local from '../data.local'
 import { priceQuote, makeMoney, type QuoteInputs } from '../pricing'
 import {
   toRateSet,
+  type InboxRow,
   type JobPhase,
   type RunOutcome,
   type ShopContext,
@@ -48,7 +49,8 @@ import { todayISO } from '../dates'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { findPlates } from '../plateSync'
-import { plateName, withGuesses } from '../plateName'
+import { plateName, withGuesses, type GuessedRow } from '../plateName'
+import { sizeWords } from '../pieceSize'
 import { addPrinterLogPrint, notReady, photoForPrint } from '../printInbox'
 import { assemblyStatus } from '../madeItems'
 import { stat, open as openFile } from 'node:fs/promises'
@@ -678,7 +680,7 @@ export function buildTools(): ToolDef[] {
     {
       name: 'guma_inbox_list',
       description:
-        'The Print Inbox: prints waiting for the person to approve (status "new"), or all of them. Each shows what is on the plate (`plate`; the file name can be left over from a reused 3MF), what the printer said, Guma\'s suggested project and why, and what is still missing before it can be approved. There is no tool to approve one: only the person, after inspecting the print, does that in the app.',
+        'The Print Inbox: prints waiting for the person to approve (status "new"), or all of them. Each shows what is on the plate (`plate`; the file name can be left over from a reused 3MF), each piece\'s real size from the print file, the scale it measures when that is not the scale it is named for (`measured_scale` for the whole plate, `measures` for one piece: tell the person), what the printer said, Guma\'s suggested project and why, and what is still missing before it can be approved. There is no tool to approve one: only the person, after inspecting the print, does that in the app.',
       inputSchema: obj({ status: { type: 'string', enum: ['new', 'approved', 'ignored', 'all'], description: 'Default new.' } }),
       handler: async (a, ctx) => {
         const all = await local.listInbox(ctx.shop.id, 'all')
@@ -687,11 +689,13 @@ export function buildTools(): ToolDef[] {
         const status = a.status ?? 'new'
         return all
           .filter((r) => status === 'all' || r.status === status)
-          .map((r) => waiting.get(r.id) ?? r)
+          .map((r): InboxRow & Partial<GuessedRow> => waiting.get(r.id) ?? r)
           .map((r) => ({
             id: r.id,
             source_ref: r.sourceRef,
             plate: plateName(r).title,
+            pieces: (r.objects ?? []).map((o) => ({ name: o.label, qty: o.qty, size: sizeWords(o.sizes), ...(r.oddSizes?.[o.label] ? { measures: r.oddSizes[o.label] } : {}) })),
+            measured_scale: r.measuredScale ?? null,
             file_name: r.fileName,
             ended_at: r.endedAt,
             state: r.state,

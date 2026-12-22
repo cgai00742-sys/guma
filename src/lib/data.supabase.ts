@@ -4919,6 +4919,11 @@ export async function saveInboxFile(shopId: string, fileName: string, sha1: stri
   return (data as any).id
 }
 
+export async function setInboxFileSummary(shopId: string, fileId: string, summary: string): Promise<void> {
+  const { error } = await supabase.from('print_inbox_files').update({ summary }).eq('id', fileId).eq('shop_id', shopId)
+  if (error) throw error
+}
+
 export async function inboxFilePayload(shopId: string, fileId: string): Promise<string | null> {
   const { data, error } = await supabase.from('print_inbox_files').select('payload').eq('id', fileId).eq('shop_id', shopId).maybeSingle()
   if (error) throw error

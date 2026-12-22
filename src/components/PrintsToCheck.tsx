@@ -26,7 +26,8 @@ import type { AssemblyRow, ClientRow, InboxDecision, InboxRow, JobListRow, Produ
 import { placeOf } from '../lib/data.types'
 import { startProject, type StartInput } from '../lib/startProject'
 import { plateName, withGuesses, wrongScale, type GuessedRow } from '../lib/plateName'
-import { approveInbox, notReady, objectCalls } from '../lib/printInbox'
+import { approveInbox, measureKeptFiles, notReady, objectCalls } from '../lib/printInbox'
+import { sizeWords } from '../lib/pieceSize'
 import { Flash, useFlash } from './Saving'
 import { PrintPictures } from './PrintPhotos'
 
@@ -102,6 +103,21 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
       .then(reload)
       .catch(() => setEvery([]))
   }, [reload])
+
+  // Prints kept before Guma read sizes are measured from their kept files,
+  // once, in the background. The approved ones too: they are what a new
+  // print's size is checked against.
+  const measuring = useRef(false)
+  useEffect(() => {
+    if (!every || measuring.current) return
+    measuring.current = true
+    void measureKeptFiles(ctx.shop.id, data, every).then(async (any) => {
+      if (!any) return
+      const fresh = new Map((await listInbox(ctx.shop.id, 'all')).map((r) => [r.id, r.objects]))
+      // Only the sizes: an answer given meanwhile is not read over.
+      setEvery((rs) => rs?.map((r) => ({ ...r, objects: fresh.get(r.id) ?? r.objects })) ?? null)
+    }).catch(() => {})
+  }, [every, ctx.shop.id])
 
   // The assemblies of every project a waiting print points at.
   useEffect(() => {
@@ -447,6 +463,14 @@ function InboxCard({
         </span>
         {decided && <span className="chip" style={{ marginLeft: 'auto' }}>{row.status === 'approved' ? 'approved' : 'set aside'}</span>}
       </div>
+      {row.measuredScale && (
+        <div className="attn warn" role="note" style={{ marginTop: 6 }}>
+          <span>
+            {plate.namedScale ? `The pieces are named ${plate.namedScale}, but they measure ${row.measuredScale}` : `The pieces measure ${row.measuredScale}`}, going by the same
+            pieces you approved before. Guma goes by the size.
+          </span>
+        </div>
+      )}
       {plate.from === 'plate' && (
         <div className="hint" style={{ marginTop: 4, wordBreak: 'break-all' }}>
           File: <span style={{ fontFamily: 'var(--mono)' }}>{row.fileName}</span>
@@ -661,11 +685,23 @@ function InboxCard({
         {calls.length === 0 && <div className="hint">Guma has no copy of the file, so it cannot list the objects.</div>}
         {calls.map((c) => {
           const o = row.objects?.find((x) => x.label === c.label)
+          const size = sizeWords(o?.sizes)
+          const odd = row.oddSizes[c.label]
           return (
             <div key={c.label} className={`objrow ${c.call === 'failed' ? 'failed' : ''}`.trim()}>
               <span style={{ flex: 1 }}>
                 {c.label}
                 {o && o.qty > 1 ? ` ×${o.qty}` : ''}
+                {size && (
+                  <span className="pmeta" style={{ marginLeft: 8, whiteSpace: 'nowrap' }} title={`Measured from the print file, corner to corner${o!.sizes!.length === 1 ? `. Fits a ${o!.sizes![0].long} × ${o!.sizes![0].short} mm rectangle` : ''}.`}>
+                    {size}
+                  </span>
+                )}
+                {odd && (
+                  <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--warn)' }}>
+                    measures {odd}
+                  </span>
+                )}
               </span>
               <span className="seg" role="group" aria-label={`How ${c.label} came off`}>
                 <button type="button" disabled={decided} className={`segbtn printed ${asked && c.call === 'good' ? 'on' : ''}`} aria-pressed={asked && c.call === 'good'} onClick={() => setCall(c.label, 'good')}>
