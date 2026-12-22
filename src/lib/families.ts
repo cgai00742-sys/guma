@@ -80,6 +80,25 @@ export function cleanScale(scale: string | null | undefined): string | null {
   return `1:${trimNum(n)}`
 }
 
+const SCALE = /(?<![\d.])1\s*(?::\s*[\d.,]*\d\s*[km]?|-\s*\d[\d.]*\s*[km])(?![a-z0-9])/i
+
+/** The scale written inside a name: "Maui PIECE 1-740k" -> "1:740k". A dash
+ *  needs its k or M, so "Plate 1-2" is not a scale. */
+export function scaleIn(text: string): string | null {
+  const m = SCALE.exec(text)
+  return m ? cleanScale(m[0]) : null
+}
+
+/** The same name with its scale changed, or taken out ("") . */
+export function withScale(text: string, scale: string): string {
+  return text.replace(SCALE, scale)
+}
+
+/** Two names that each give a scale, and not the same one. */
+export function scalesClash(a: string | null, b: string | null): boolean {
+  return !!a && !!b && a !== b
+}
+
 function trimNum(n: number): string {
   return String(Math.round(n * 10) / 10)
 }

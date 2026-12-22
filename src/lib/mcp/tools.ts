@@ -48,6 +48,7 @@ import { todayISO } from '../dates'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { findPlates } from '../plateSync'
+import { plateName, withGuesses } from '../plateName'
 import { addPrinterLogPrint, notReady, photoForPrint } from '../printInbox'
 import { assemblyStatus } from '../madeItems'
 import { stat, open as openFile } from 'node:fs/promises'
@@ -576,7 +577,7 @@ export function buildTools(): ToolDef[] {
     {
       name: 'guma_inbox_add_print',
       description:
-        'Put one print from the printer\'s log (Prusa Connect history) into Guma\'s Print Inbox, with its plate file read from a path on this computer. Nothing reaches a project: the person approves each print in the app -- how it came off, which project, where the pieces go. Guma suggests the project itself (a file already on a project, or a name that matches one); pass job_id only when the person told you. Never pass a judgment of how it came off: Connect\'s cancelled objects go in cancelled_objects as facts. The same source_ref twice finds the first -- syncing twice is safe.',
+        'Put one print from the printer\'s log (Prusa Connect history) into Guma\'s Print Inbox, with its plate file read from a path on this computer. Nothing reaches a project: the person approves each print in the app -- how it came off, which project, where the pieces go. Guma suggests the project itself from the objects on the plate (where the same pieces went before, or a project whose title matches), because the file name can be left over from a reused 3MF; go by `plate`, not the file name, when you tell the person what a print is; pass job_id only when the person told you. Never pass a judgment of how it came off: Connect\'s cancelled objects go in cancelled_objects as facts. The same source_ref twice finds the first -- syncing twice is safe.',
       inputSchema: obj(
         {
           file_path: str('Absolute path to the downloaded .bgcode/.gcode on this computer.'),
@@ -629,6 +630,7 @@ export function buildTools(): ToolDef[] {
         return {
           inbox_id: res.id,
           file_name: res.fileName,
+          plate: res.plate,
           already_in_inbox: res.existed && !res.adopted,
           matched_a_print_sent_back: res.adopted,
           suggested_project: res.suggestion.jobId,
@@ -676,24 +678,33 @@ export function buildTools(): ToolDef[] {
     {
       name: 'guma_inbox_list',
       description:
-        'The Print Inbox: prints waiting for the person to approve (status "new"), or all of them. Each shows what the printer said, Guma\'s suggested project and why, and what is still missing before it can be approved. There is no tool to approve one: only the person, after inspecting the print, does that in the app.',
+        'The Print Inbox: prints waiting for the person to approve (status "new"), or all of them. Each shows what is on the plate (`plate`; the file name can be left over from a reused 3MF), what the printer said, Guma\'s suggested project and why, and what is still missing before it can be approved. There is no tool to approve one: only the person, after inspecting the print, does that in the app.',
       inputSchema: obj({ status: { type: 'string', enum: ['new', 'approved', 'ignored', 'all'], description: 'Default new.' } }),
-      handler: async (a, ctx) =>
-        (await local.listInbox(ctx.shop.id, (a.status as any) ?? 'new')).map((r) => ({
-          id: r.id,
-          source_ref: r.sourceRef,
-          file_name: r.fileName,
-          ended_at: r.endedAt,
-          state: r.state,
-          minutes: r.minutes,
-          facts: r.facts,
-          suggested_project: r.suggestedJobId,
-          why: r.suggestReason,
-          decision: r.decision,
-          status: r.status,
-          missing: r.status === 'new' ? notReady(r) : null,
-          print_id: r.runId,
-        })),
+      handler: async (a, ctx) => {
+        const all = await local.listInbox(ctx.shop.id, 'all')
+        const jobs = (await local.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered')
+        const waiting = new Map(withGuesses(all, jobs).map((r) => [r.id, r]))
+        const status = a.status ?? 'new'
+        return all
+          .filter((r) => status === 'all' || r.status === status)
+          .map((r) => waiting.get(r.id) ?? r)
+          .map((r) => ({
+            id: r.id,
+            source_ref: r.sourceRef,
+            plate: plateName(r).title,
+            file_name: r.fileName,
+            ended_at: r.endedAt,
+            state: r.state,
+            minutes: r.minutes,
+            facts: r.facts,
+            suggested_project: r.suggestedJobId,
+            why: r.suggestReason,
+            decision: r.decision,
+            status: r.status,
+            missing: r.status === 'new' ? notReady(r) : null,
+            print_id: r.runId,
+          }))
+      },
     },
     {
       name: 'guma_list_assemblies',

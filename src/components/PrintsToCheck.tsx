@@ -25,6 +25,7 @@ import { listInbox, decideInbox, setInboxStatus, listJobs, listAssemblies, listC
 import type { AssemblyRow, ClientRow, InboxDecision, InboxRow, JobListRow, ProductRow, ShopContext } from '../lib/data.types'
 import { placeOf } from '../lib/data.types'
 import { startProject, type StartInput } from '../lib/startProject'
+import { plateName, withGuesses, wrongScale, type GuessedRow } from '../lib/plateName'
 import { approveInbox, notReady, objectCalls } from '../lib/printInbox'
 import { Flash, useFlash } from './Saving'
 import { PrintPictures } from './PrintPhotos'
@@ -71,8 +72,11 @@ export function useWaitingPrints(ctx: ShopContext | null, deps: unknown[] = []):
 export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
   const [search, setSearch] = useSearchParams()
   const only = search.get('prints')
-  const [rows, setRows] = useState<InboxRow[] | null>(null)
+  // Every print, not only the waiting ones: where the others went is what
+  // the guesses are made from, so filing one updates the rest at once.
+  const [every, setEvery] = useState<InboxRow[] | null>(null)
   const [jobs, setJobs] = useState<JobListRow[]>([])
+  const rows = useMemo(() => (every ? withGuesses(every, jobs) : null), [every, jobs])
   const [assemblies, setAssemblies] = useState<Record<string, AssemblyRow[]>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -86,17 +90,17 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
   const [flash, say] = useFlash()
 
   const reload = useCallback(async () => {
-    const [r, j] = await Promise.all([listInbox(ctx.shop.id, 'new'), listJobs(ctx.shop.id)])
+    const [r, j] = await Promise.all([listInbox(ctx.shop.id, 'all'), listJobs(ctx.shop.id)])
     const list = Array.isArray(r) ? r : []
     latest.current = Object.fromEntries(list.map((x) => [x.id, x.decision]))
-    setRows(list)
+    setEvery(list)
     setJobs(j.filter((x) => x.phase !== 'delivered'))
   }, [ctx.shop.id])
   useEffect(() => {
     // Read safely: a shop whose data layer has no Inbox shows no section.
     Promise.resolve()
       .then(reload)
-      .catch(() => setRows([]))
+      .catch(() => setEvery([]))
   }, [reload])
 
   // The assemblies of every project a waiting print points at.
@@ -134,7 +138,7 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
       if (next.place?.kind === 'assembly') next.place = null
     }
     latest.current[row.id] = next
-    setRows((rs) => rs?.map((r) => (r.id === row.id ? { ...r, decision: next } : r)) ?? null)
+    setEvery((rs) => rs?.map((r) => (r.id === row.id ? { ...r, decision: next } : r)) ?? null)
     const write = writes.current.then(() => decideInbox(ctx.shop.id, row.id, next))
     writes.current = write.catch(() => {})
     try {
@@ -170,15 +174,21 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
     }
   }
 
-  /** A project made from the picker, and the other waiting prints whose
-   *  file names carry its name -- offered, not filed (CG, 25 Nov: 18 prints
-   *  of one 32-inch model, no project for them yet). */
+  /** A project made from the picker, and the other waiting prints that look
+   *  like it -- the same pieces, or its name on the plate or the file --
+   *  offered, not filed (CG, 25 Nov: 18 prints of one 32-inch model, no
+   *  project for them yet). */
   const [made, setMade] = useState<{ jobId: string; title: string } | null>(null)
   // Four letters or more: a short name ("Fins") would match unrelated files.
-  const alike =
-    made && made.title.length >= 4
-      ? (rows ?? []).filter((r) => !r.decision.jobId && r.fileName.toLowerCase().includes(made.title.toLowerCase()))
-      : []
+  const alike = made
+    ? (rows ?? []).filter(
+        (r) =>
+          !r.decision.jobId &&
+          !wrongScale(r, made.title) &&
+          (r.suggestedJobId === made.jobId ||
+            (made.title.length >= 4 && [plateName(r).title, r.fileName].some((n) => n.toLowerCase().includes(made.title.toLowerCase())))),
+      )
+    : []
 
   /** Several prints at once, one after another: saved together, SQLite
    *  turned some away as busy and those prints silently kept no project. */
@@ -292,7 +302,7 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
         {made && alike.length > 0 && (
           <div className="attn warn" role="note" style={{ marginBottom: 8 }}>
             <span>
-              {alike.length} other print{alike.length === 1 ? ' has' : 's have'} “{made.title}” in the file name.{' '}
+              {alike.length} other print{alike.length === 1 ? ' looks' : 's look'} like {made.title}.{' '}
               <button
                 type="button"
                 className="btn sm"
@@ -377,7 +387,7 @@ function InboxCard({
   products,
 }: {
   ctx: ShopContext
-  row: InboxRow
+  row: GuessedRow
   jobs: JobListRow[]
   assemblies: AssemblyRow[]
   busy: boolean
@@ -404,6 +414,11 @@ function InboxCard({
   const decided = row.status !== 'new'
   const job = jobs.find((j) => j.jobId === d.jobId)
   const inhouse = job?.facts.kind === 'inhouse'
+  // The plate names the print: a 3MF reused for its settings keeps its old
+  // file name (CG, 22 Dec).
+  const plate = plateName(row)
+  const off = job ? wrongScale(row, job.title) : null
+  const twin = off ? jobs.find((j) => same(j.title, off.twin)) : undefined
   const fileMaterial = row.materialText ?? 'the file’s'
   // Any answer here is the inspection: until one is given, nothing is
   // highlighted and the print cannot be approved.
@@ -420,7 +435,11 @@ function InboxCard({
         <span style={{ color: row.state === 'stopped' ? 'var(--warn)' : 'var(--ok)', fontFamily: 'var(--mono)', fontSize: 11 }}>
           {row.state === 'stopped' ? 'STOPPED' : 'FINISHED'}
         </span>
-        <b style={{ fontFamily: 'var(--mono)', fontSize: 12, wordBreak: 'break-all' }}>{row.fileName}</b>
+        {plate.from === 'plate' ? (
+          <b style={{ fontSize: 14 }}>{plate.title}</b>
+        ) : (
+          <b style={{ fontFamily: 'var(--mono)', fontSize: 12, wordBreak: 'break-all' }}>{row.fileName}</b>
+        )}
         <span className="pmeta">
           ended {when(row.endedAt)} · ran {hm(row.minutes)}
           {row.estMinutes != null ? ` (sliced ${hm(row.estMinutes)})` : ''}
@@ -428,6 +447,12 @@ function InboxCard({
         </span>
         {decided && <span className="chip" style={{ marginLeft: 'auto' }}>{row.status === 'approved' ? 'approved' : 'set aside'}</span>}
       </div>
+      {plate.from === 'plate' && (
+        <div className="hint" style={{ marginTop: 4, wordBreak: 'break-all' }}>
+          File: <span style={{ fontFamily: 'var(--mono)' }}>{row.fileName}</span>
+          {plate.fileScale ? ` — the file name says ${plate.fileScale}, the plate is ${plate.scale}. Guma goes by the plate.` : ''}
+        </div>
+      )}
       {(row.facts.spools?.length || row.facts.cancelled?.length || row.facts.notes?.length || over) && (
         <div className="hint" style={{ marginTop: 4 }}>
           {row.facts.spools?.length ? `Spools: ${row.facts.spools.map((s) => `${s.name}${s.material ? ` (${s.material})` : ''} ${Math.round(s.grams * 10) / 10} g`).join(', ')}. ` : ''}
@@ -451,7 +476,7 @@ function InboxCard({
               <select
                 value={d.jobId ?? ''}
                 onChange={(e) => {
-                  if (e.target.value === '__new') setNaming({ kind: 'inhouse', title: '', client: '' })
+                  if (e.target.value === '__new') setNaming({ kind: 'inhouse', title: row.newTitle, client: '' })
                   else onDecide({ jobId: e.target.value || null })
                 }}
                 disabled={busy}
@@ -555,6 +580,30 @@ function InboxCard({
                   </button>
                 </div>
               </form>
+            )}
+            {off && naming == null && (
+              <div className="attn warn" role="note" style={{ marginTop: 6 }}>
+                <span>
+                  This plate is {off.plate}, but {job!.title} is {off.project}. Filed here, two sizes share one project’s costs and piece counts.{' '}
+                  {twin ? (
+                    <button type="button" className="btn sm" disabled={busy} onClick={() => onDecide({ jobId: twin.jobId })}>
+                      Use {twin.title}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      onClick={() => {
+                        if (!inhouse) wantClients()
+                        setNaming({ kind: inhouse ? 'inhouse' : 'client', title: off.twin, client: inhouse ? '' : job!.clientName })
+                      }}
+                    >
+                      Start {off.twin}…
+                    </button>
+                  )}
+                </span>
+              </div>
             )}
             {row.suggestedJobId && d.jobId !== row.suggestedJobId && (
               <div className="hint" style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>

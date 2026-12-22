@@ -22,6 +22,7 @@ import { parseJsonObject, placeOf } from './data.types'
 import { parseSliceFile, matchMaterial, matchPrinter, type SliceFileLike } from './sliceImport'
 import { fileExtras } from './fileExtras'
 import { packFile, unpackFile } from './sliceFile'
+import { filedFrom, guessProject, plateName, withGuesses } from './plateName'
 import { NoMachineError, norm, plainName, recordConnectPrint, type RecordApi } from './plateSync'
 
 export type InboxApi = RecordApi &
@@ -95,32 +96,26 @@ export interface Suggestion {
 }
 
 /**
- * Which project a print probably belongs to, and why -- a guess, shown as one.
- * Strong: this exact file is already a plate on a project (the newest such
- * project, if several). Weak: the file name starts with a word that is in
- * one open project's title ("RS850 - ..." and "RS850"). Otherwise nothing.
+ * Which project a print probably belongs to, and why -- a guess, shown as
+ * one. Read from the objects on the plate, not the file name (plateName.ts):
+ * a reused 3MF keeps its old name. Learns from every plate on an open
+ * project and every print a person has filed.
  */
 export async function suggestProject(
   ctx: ShopContext,
-  api: Pick<InboxApi, 'listJobs' | 'loadProjectDetail'>,
-  fileName: string,
+  api: Pick<InboxApi, 'listJobs' | 'loadProjectDetail' | 'listInbox'>,
+  plate: Pick<InboxRow, 'fileName' | 'objects'>,
 ): Promise<Suggestion> {
-  const want = plainName(fileName)
   // Delivered work is done; a print of its file now is most likely for
-  // something newer. Newest project first.
+  // something newer.
   const jobs = (await api.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered')
-  for (const j of [...jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
+  const filed = filedFrom(await api.listInbox(ctx.shop.id, 'all'))
+  for (const j of jobs) {
     const d = await api.loadProjectDetail(ctx.shop.id, j.jobId)
-    if (d.slices.some((s) => plainName(s.fileName) === want)) return { jobId: j.jobId, reason: `This file is already a plate on ${j.title}.` }
+    for (const s of d.slices) filed.push({ jobId: j.jobId, fileName: s.fileName, objects: s.sections, at: s.importedAt })
   }
-  // The first real word of the name: "A-RS850-Hull-Stern_..." and
-  // "RS850 - 11.17..." both lead with RS850; a plate letter is skipped.
-  const lead = fileName.trim().toLowerCase().split(/[\s_.\-]+/).find((w) => w.length >= 3)
-  if (lead) {
-    const hits = jobs.filter((j) => j.title.toLowerCase().split(/[^a-z0-9]+/).includes(lead))
-    if (hits.length === 1) return { jobId: hits[0].jobId, reason: `The file name starts with “${lead.toUpperCase()}”, like ${hits[0].title}.` }
-  }
-  return { jobId: null, reason: null }
+  const g = guessProject(plate, jobs, filed)
+  return { jobId: g.jobId, reason: g.reason }
 }
 
 /** How each object on the plate came off: the shop's call where it made
@@ -162,7 +157,10 @@ export interface ApproveResult {
  */
 export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[]): Promise<ApproveResult[]> {
   const want = new Set(ids)
-  const waiting = await api.listInbox(ctx.shop.id, 'new')
+  // With the guesses the screen shows, so what blocks an approval is what
+  // the person can see waiting for that project.
+  const open = (await api.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered')
+  const waiting = withGuesses(await api.listInbox(ctx.shop.id, 'all'), open)
   const rows = waiting.filter((r) => want.has(r.id))
   const at = (r: InboxRow) => r.endedAt ?? r.createdAt
   rows.sort((a, b) => at(a).localeCompare(at(b)))
@@ -472,11 +470,13 @@ export async function addPrinterLogPrint(
   api: InboxApi,
   file: SliceFileLike & { arrayBuffer(): Promise<ArrayBuffer> },
   print: PrinterLogPrint,
-): Promise<{ id: string; existed: boolean; adopted: boolean; suggestion: Suggestion; fileName: string }> {
+): Promise<{ id: string; existed: boolean; adopted: boolean; suggestion: Suggestion; fileName: string; plate: string }> {
   const kept = await keepInboxFile(ctx, api, file)
+  const objects = kept.payload.sections.map((s) => ({ label: s.label, qty: s.qty, estGrams: s.estGrams }))
+  const plate = plateName({ fileName: kept.fileName, objects }).title
   const all = await api.listInbox(ctx.shop.id, 'all')
   const same = all.find((r) => r.sourceRef === print.sourceRef)
-  if (same) return { id: same.id, existed: true, adopted: false, suggestion: { jobId: same.suggestedJobId, reason: same.suggestReason }, fileName: kept.fileName }
+  if (same) return { id: same.id, existed: true, adopted: false, suggestion: { jobId: same.suggestedJobId, reason: same.suggestReason }, fileName: kept.fileName, plate }
   const day = (print.endedAt ?? '').slice(0, 10)
   const sentBack = all.find(
     (r) =>
@@ -495,9 +495,9 @@ export async function addPrinterLogPrint(
       facts: print.facts,
       state: print.state,
     })
-    return { id: sentBack.id, existed: true, adopted: true, suggestion: { jobId: sentBack.suggestedJobId, reason: sentBack.suggestReason }, fileName: kept.fileName }
+    return { id: sentBack.id, existed: true, adopted: true, suggestion: { jobId: sentBack.suggestedJobId, reason: sentBack.suggestReason }, fileName: kept.fileName, plate }
   }
-  const suggestion = print.jobId ? { jobId: print.jobId, reason: 'Named by the person syncing it.' } : await suggestProject(ctx, api, kept.fileName)
+  const suggestion = print.jobId ? { jobId: print.jobId, reason: 'Named by the person syncing it.' } : await suggestProject(ctx, api, { fileName: kept.fileName, objects })
   const res = await api.addInboxItem(ctx.shop.id, {
     sourceRef: print.sourceRef,
     printerId: print.printerId,
@@ -518,7 +518,7 @@ export async function addPrinterLogPrint(
       assemblyId: print.assemblyId ?? null,
     },
   })
-  return { ...res, adopted: false, suggestion, fileName: kept.fileName }
+  return { ...res, adopted: false, suggestion, fileName: kept.fileName, plate }
 }
 
 /**

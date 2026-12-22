@@ -458,7 +458,7 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     const jobId = await k.local.createInHouseJob(k.ctx.shop.id, { title: 'Reef buoy', brief: '', seriesId: null, neededBy: null })
     const r = await add(k, REEF, 1, '2026-11-20')
     expect(r).toMatchObject({ already_in_inbox: false, suggested_project: jobId })
-    expect(r.why).toMatch(/REEF/)
+    expect(r.why).toMatch(/reef buoy/i)
     expect((await add(k, REEF, 1, '2026-11-20')).already_in_inbox).toBe(true)
     expect((await k.local.loadProjectDetail(k.ctx.shop.id, jobId)).runs).toHaveLength(0)
     const [row] = await k.call('guma_inbox_list', {})

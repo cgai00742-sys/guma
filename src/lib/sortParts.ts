@@ -13,6 +13,7 @@
  */
 import type { PartRow, SectionAssign } from './data.types'
 import { uniqueLabel } from './data.types'
+import { scaleIn, scalesClash } from './families'
 
 export type SortChoice =
   | { kind: 'new'; label: string }
@@ -50,6 +51,13 @@ export function nameFromFile(fileName: string): string {
   // PrusaSlicer's default output name: <model>_<nozzle>n_<layer>mm_<material>_<printer>_<time>
   n = n.replace(/_\d+(\.\d+)?n_.*$/i, '')
   return n.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim() || fileName
+}
+
+/** False when the file name gives one scale and the object another: a 3MF
+ *  reused for its settings still carries the old size in its name (CG, 22
+ *  Dec 2026), so the object is the one to believe. */
+export function fileNameFits(fileName: string, objectLabel: string): boolean {
+  return !scalesClash(scaleIn(fileName), scaleIn(objectLabel))
 }
 
 /** One copy's grams and minutes, from what an object's file said. */
@@ -167,7 +175,7 @@ export function guessSort(
         out.push({ choice: { kind: 'part', partId: same.id }, why: null })
         continue
       }
-      const label = uniqueLabel(objects.length === 1 ? nameFromFile(fileName) : o.label, taken)
+      const label = uniqueLabel(objects.length === 1 && fileNameFits(fileName, o.label) ? nameFromFile(fileName) : o.label, taken)
       taken.push(label)
       const known = sizes[0]
       out.push({

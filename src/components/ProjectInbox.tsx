@@ -12,8 +12,9 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import * as data from '../lib/data'
-import { listInbox } from '../lib/data'
+import { listInbox, listJobs } from '../lib/data'
 import type { ProjectDetail, ShopContext } from '../lib/data.types'
+import { withGuesses } from '../lib/plateName'
 import { sendBackToInbox } from '../lib/printInbox'
 
 export function ProjectInbox({ ctx, detail, onChanged }: { ctx: ShopContext; detail: ProjectDetail; onChanged: () => Promise<void> }) {
@@ -25,8 +26,8 @@ export function ProjectInbox({ ctx, detail, onChanged }: { ctx: ShopContext; det
 
   useEffect(() => {
     let live = true
-    void listInbox(ctx.shop.id, 'new').then(
-      (rows) => live && setWaiting(rows.filter((r) => (r.decision.jobId ?? r.suggestedJobId) === detail.jobId).length),
+    void Promise.all([listInbox(ctx.shop.id, 'all'), listJobs(ctx.shop.id)]).then(
+      ([rows, jobs]) => live && setWaiting(withGuesses(rows, jobs.filter((j) => j.phase !== 'delivered')).filter((r) => (r.decision.jobId ?? r.suggestedJobId) === detail.jobId).length),
       () => {},
     )
     return () => {

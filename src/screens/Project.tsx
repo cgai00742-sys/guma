@@ -186,7 +186,7 @@ import { gramsUsed, plateObjects, assemblyStatus, madeFromPrint, objectsOf, type
 import type { MadeItemRow, AssemblyRow, ProductFamily, ShopColor } from '../lib/data.types'
 import ColorPick, { ColorChip } from '../components/ColorPick'
 import { plateRemoval, strandedReport } from '../lib/plateRemoval'
-import { baseName, choiceFrom, choiceValue, guessSort, nameFromFile, partSizes, perCopyOf, toAssign, type BatchPart, type SortChoice, type SortGuess } from '../lib/sortParts'
+import { baseName, choiceFrom, choiceValue, fileNameFits, guessSort, nameFromFile, partSizes, perCopyOf, toAssign, type BatchPart, type SortChoice, type SortGuess } from '../lib/sortParts'
 import { materialCheck, trimHolds } from '../lib/scheduleCheck'
 import AddStock from '../components/AddStock'
 import { changeCopies, copiesOf, describeCopies, movable, statesOf, mergedNeed, planMerge } from '../lib/copies'
@@ -2128,7 +2128,7 @@ function SortPick({
 }) {
   const choice: SortChoice = guess?.choice ?? { kind: 'new', label: objectLabel }
   const [name, setName] = useState(choice.kind === 'new' ? choice.label : objectLabel)
-  const fromFile = fileName ? nameFromFile(fileName) : null
+  const fromFile = fileName && fileNameFits(fileName, objectLabel) ? nameFromFile(fileName) : null
   const taken = parts.map((p) => p.label)
   const samePart = parts.find((p) => p.label.trim().toLowerCase() === objectLabel.trim().toLowerCase()) ?? null
   /** The file's name and the object's name, each made unique against the
