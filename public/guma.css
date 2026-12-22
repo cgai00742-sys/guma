@@ -1974,3 +1974,14 @@ tr.shelfsec b{font-family:inherit;color:var(--txt-2);font-size:12px}
 .cnew{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
 .cnew input[type=color]{width:36px;height:28px;padding:1px;border-radius:6px}
 @media (prefers-reduced-motion: reduce){tr.famrow .car{transition:none}}
+
+/* What each print made, folded under its own line (Chach, 21 Dec 2026). */
+.printpieces{flex-basis:100%;min-width:0;padding-left:16px}
+.piecestoggle{display:inline-flex;gap:8px;align-items:center;background:none;border:0;padding:3px 0;font:inherit;font-size:12px;color:var(--txt-2);cursor:pointer}
+.piecestoggle:hover{color:var(--txt)}
+.piecestoggle .caret,.madeprint .caret{color:var(--txt-3);transition:transform .12s;display:inline-block}
+.piecestoggle[aria-expanded="true"] .caret,.madeprint[open]>summary .caret{transform:rotate(90deg)}
+.printpieces .objresults{margin:4px 0 6px}
+.sec .madeprint{margin-top:6px}
+.sec .madeprint>summary{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sec .madeprint .madelist,.sec .madeprint .histitem{margin-left:16px;width:calc(100% - 16px)}

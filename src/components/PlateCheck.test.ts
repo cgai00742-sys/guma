@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pieceName, piecesSummary, plateRows, replacementCandidates, waitingToCheck } from './PlateCheck'
+import { pieceName, piecesCount, piecesSummary, plateRows, printPieces, replacementCandidates, waitingToCheck } from './PlateCheck'
 import type { PartRow, PrintRunRow, SliceImportRow, SliceSectionRow } from '../lib/data.types'
 
 let id = 0
@@ -109,5 +109,29 @@ describe('the parts on a plate (CG, 25 Nov)', () => {
     // On the Nov 9 plate it is this plate's own piece, waiting for a Pass.
     const onNov9 = plateRows([sec('Center Cross-Member v2')], [cross], new Set(['nov9']), (r) => r)
     expect(onNov9.map((r) => [r.kind, r.copies.map((c) => c.state)])).toEqual([['mine', ['printed']]])
+  })
+})
+
+describe('what one print of a plate made (Chach, 21 Dec 2026)', () => {
+  const sections = [sec('A'), sec('B', 2)]
+  it('reads the marks a print left on the build sheet: lost, came off, failed when checked', () => {
+    const parts = [
+      part('A', 1, ['printed'], [ev('bad', [1], '2026-12-15T01:00', 'reprint'), ev('good', [1], '2026-12-15T02:00')]),
+      part('B', 2, ['reprint', 'printed'], [ev('bad', [1, 2], '2026-12-15T01:00', 'reprint'), ev('good', [1, 2], '2026-12-15T02:00'), ev('good', [1], '2026-12-16T01:00', 'reprint')]),
+    ]
+    const bad = printPieces({ id: 'bad', outcome: 'failed' }, sections, parts, [], where)
+    expect(bad.map((r) => [r.part.label, r.kind, r.lost, r.bad])).toEqual([['A', 'reprinted', 1, 1], ['B', 'reprinted', 2, 2]])
+    expect(piecesCount(bad)).toBe('none of 3 came off')
+    const good = printPieces({ id: 'good', outcome: 'success' }, sections, parts, [], where)
+    expect(good.map((r) => [r.part.label, r.kind, r.lost, r.bad])).toEqual([['A', 'mine', 0, 0], ['B', 'mine', 0, 1]])
+    expect(piecesCount(good)).toBe('2 of 3 came off')
+  })
+
+  it('goes by the pieces recorded with the print on your own work, and says where they went', () => {
+    const parts = [part('A', 1, ['printed'], [ev('dec20', [1], '2026-12-20T01:00')]), part('B', 2, ['printed', 'printed'], [ev('dec20', [1, 2], '2026-12-20T01:00')])]
+    const item = (runId: string, label: string, status: string) => ({ id: `${++id}`, runId, sectionId: null, label, status }) as never
+    const made = [item('good', 'A', 'shelved'), item('good', 'B', 'made'), item('good', 'B', 'failed'), item('bad', 'A', 'failed')]
+    const rows = printPieces({ id: 'good', outcome: 'success' }, sections, parts, made, where)
+    expect(rows.map((r) => [r.kind, r.lost, r.went])).toEqual([['elsewhere', 0, 'on the Shelf'], ['elsewhere', 1, null]])
   })
 })

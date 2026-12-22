@@ -919,6 +919,8 @@ describe('a failed part, Voltage-style', () => {
 
     // Failed on its plate, beside the print (CG, 25 Nov), not on the parts list.
     // Two shells on the plate are two rows: this one is copy 1.
+    // Folded under the print until asked for; nothing needs checking yet.
+    await user.click(await screen.findByRole('button', { name: /^pieces of the .* print: all 3 came off$/i }))
     const piece = await screen.findByTestId('piece-buoy shell-1')
     await user.click(within(piece).getByRole('button', { name: /fail/i }))
     const send = screen.getByRole('button', { name: /send it back/i })
@@ -2246,5 +2248,64 @@ describe('a failed piece and the later print that replaced it (CG, 27 Nov)', () 
     await (await onPlate(second)).findByText(/✓ passed/)
     const notes = currentDb.sqlite.prepare("select e.note from part_events e join job_parts p on p.id = e.part_id where p.label = 'Cap' and e.note is not null order by e.id").all() as { note: string }[]
     expect(notes.slice(-2).map((n) => n.note)).toEqual([expect.stringMatching(/Replaced by the 2026-11-09/), 'The replacement came off good.'])
+  }, 30_000)
+})
+
+describe('each print of a plate has its own pieces (Chach, 21 Dec 2026)', () => {
+  it('folds them under their print, and failing one fails it on that print', async () => {
+    const { ctx, jobId, data } = await seedShop('inhouse')
+    currentDb.sqlite.exec('update materials set on_hand = 1000')
+    const { importPlateFile, recordConnectPrint } = await import('../lib/plateSync')
+    const plate = async (name: string, text: string) =>
+      (await importPlateFile(ctx, jobId, new File([text], name, { type: 'text/plain' }), null, data as never)).importId
+    // The Hawai'i 1:900k set: another plate filled the build sheet first, then
+    // this one was canceled at 4 minutes and printed clean the same day.
+    const other = await plate('Set again.gcode', GCODE + '\n; sliced again\n')
+    await recordConnectPrint(ctx, jobId, other, { printedOn: '2026-12-20', minutes: 340, outcome: 'success' }, data as never)
+    const set = await plate('Set.gcode', GCODE)
+    const good = await recordConnectPrint(ctx, jobId, set, { printedOn: '2026-12-15', minutes: 338, outcome: 'success' }, data as never)
+    const bad = await recordConnectPrint(ctx, jobId, set, { printedOn: '2026-12-15', minutes: 4, grams: 1, outcome: 'cancelled', note: 'Cancelled' }, data as never)
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+
+    const p = within(await screen.findByTestId(`plate-${set}`))
+    // The heading speaks for the good print, and says there was a bad one.
+    expect(p.getByTestId(`plate-status-${set}`).textContent).toBe('printed · 1 of 2 prints came off')
+    expect(p.getByTestId(`plate-stats-${set}`).textContent).toMatch(/5h 38m/)
+
+    const badLine = within(p.getByTestId(`print-${bad.runId}`))
+    const goodLine = within(p.getByTestId(`print-${good.runId}`))
+    expect(p.queryByTestId('piece-cap'), 'folded').toBeNull()
+    await user.click(await badLine.findByRole('button', { name: /pieces of the 2026-12-15 print: none of 3 came off/i }))
+    expect(badLine.getByTestId('piece-cap').textContent).toMatch(/failed with this print/)
+    expect(badLine.queryByRole('button', { name: /✕ fail/i }), 'nothing left to fail').toBeNull()
+    expect(goodLine.queryByTestId('piece-cap')).toBeNull()
+
+    await user.click(goodLine.getByRole('button', { name: /pieces of the 2026-12-15 print: all 3 came off/i }))
+    const cap = goodLine.getByTestId('piece-cap')
+    expect(cap.textContent).toMatch(/came off/)
+    if (process.env.SHOT) (await import('node:fs')).writeFileSync(process.env.SHOT, document.body.innerHTML)
+
+    // Failing it here is about this print, not the Dec 20 one.
+    await user.click(within(cap).getByRole('button', { name: /✕ fail/i }))
+    expect((p.getByLabelText('Cap came off') as HTMLInputElement).checked).toBe(false)
+    await user.type(p.getByLabelText(/what went wrong/i), 'Warped')
+    await user.click(p.getByRole('button', { name: /save the correction/i }))
+    await goodLine.findByRole('button', { name: /2 of 3 came off/i })
+    const failedOn = () => currentDb.sqlite.prepare("select run_id from made_items where label = 'Cap' and status = 'failed' order by run_id").all().map((r) => (r as { run_id: string }).run_id)
+    expect(failedOn()).toEqual([bad.runId, good.runId].sort())
+    expect(currentDb.sqlite.prepare("select copy_states from job_parts where label = 'Cap'").get()).toEqual({ copy_states: '["printed"]' })
+
+    // Failing a second piece keeps the first one failed.
+    await user.click(within(goodLine.getByTestId('piece-buoy shell')).getByRole('button', { name: /✕ fail/i }))
+    expect((p.getByLabelText('Cap came off') as HTMLInputElement).checked).toBe(false)
+    await user.click(p.getByRole('button', { name: /save the correction/i }))
+    await goodLine.findByRole('button', { name: /1 of 3 came off/i })
+    expect(failedOn()).toEqual([bad.runId, good.runId].sort())
+
+    // Made lists them by print too.
+    const made = screen.getByRole('region', { name: 'Made' })
+    expect(within(within(made).getByTestId(`made-${good.runId}`)).getAllByRole('checkbox', { hidden: true })).toHaveLength(2)
+    expect(within(made).getByTestId(`lost-${bad.runId}`).textContent).toMatch(/2026-12-15.*3 failed/)
   }, 30_000)
 })

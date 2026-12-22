@@ -13,10 +13,14 @@
  * Passing is a Review job; failing is open while building too, and sends
  * the copies back to be printed again with the reason, exactly as failing
  * on the parts list always has.
+ *
+ * Each PRINT of the plate has its own pieces, folded under its line (Chach,
+ * 21 Dec 2026: one list under a failed and a good print did not say which
+ * print the pieces were from).
  */
 import { useEffect, useRef, useState } from 'react'
 import { setCopyStates } from '../lib/data'
-import type { JobKind, JobPhase, PartRow, PartStatus, PrintRunRow, ShopContext, SliceImportRow, SliceSectionRow } from '../lib/data.types'
+import type { JobKind, JobPhase, MadeItemRow, PartRow, PartStatus, PrintRunRow, ShopContext, SliceImportRow, SliceSectionRow } from '../lib/data.types'
 import { allowedStatuses, reprintNote } from '../lib/parts'
 import { statesOf } from '../lib/copies'
 import { importFixedFile } from '../lib/fixedFile'
@@ -116,6 +120,71 @@ export function plateRows(
     }
   }
   return rows
+}
+
+/** One part of a plate, as one print of it left it. */
+export interface PrintPiece extends PlateRow {
+  /** How many of it this print lost as it was recorded. */
+  lost: number
+  /** How many of it are not good now: lost, or failed when checked. */
+  bad: number
+  /** Your own work: where the good ones went ("on the Shelf"). */
+  went: string | null
+}
+
+const WENT: Partial<Record<MadeItemRow['status'], string>> = { shelved: 'on the Shelf', kept: 'kept', assembled: 'in an assembly' }
+
+/**
+ * What ONE print made of its plate. Two prints of one plate are two sets of
+ * pieces: the failed one's are lost, the good one's are there to check.
+ *
+ * On your own work the pieces recorded with the print say which failed; on
+ * client work, and for prints from before pieces were tracked, the marks the
+ * print left on the build sheet do.
+ */
+export function printPieces(
+  run: Pick<PrintRunRow, 'id' | 'outcome'>,
+  sections: SliceSectionRow[],
+  parts: PartRow[],
+  made: MadeItemRow[],
+  describeRun: (runId: string) => string | null,
+): PrintPiece[] {
+  const own = made.filter((m) => m.runId === run.id)
+  return plateRows(sections, parts, new Set([run.id]), describeRun).map((row) => {
+    const secs = new Set(sections.filter((x) => x.partId === row.part.id).map((x) => x.id))
+    const items = own.filter((m) => (m.sectionId && secs.has(m.sectionId)) || m.label === row.part.label)
+    let lost: number
+    if (items.length) lost = items.filter((m) => m.status === 'failed').length
+    else {
+      // Each copy's marks by this print, oldest first.
+      const marks = new Map<number, PartStatus[]>()
+      for (const h of [...row.part.history].sort((a, b) => a.at.localeCompare(b.at) || a.id - b.id))
+        if (h.runId === run.id && h.kind === 'status' && h.toStatus)
+          for (const c of h.copies ?? []) marks.set(c, [...(marks.get(c) ?? []), h.toStatus])
+      const all = [...marks.values()]
+      lost =
+        run.outcome === 'success'
+          ? all.filter((m) => m.includes('reprint') && !m.includes('printed')).length
+          : row.onPlate - all.filter((m) => m[m.length - 1] === 'printed' || m[m.length - 1] === 'passed').length
+    }
+    lost = Math.max(0, Math.min(row.onPlate, lost))
+    const failedSince =
+      row.kind === 'reprinted'
+        ? Math.max(1, row.replaced?.length ?? 0)
+        : row.kind === 'mine'
+          ? row.copies.filter((c) => c.state === 'reprint').length
+          : 0
+    const went = [...new Set(items.map((m) => WENT[m.status]).filter((x): x is string => !!x))].join(', ') || null
+    return { ...row, lost, bad: Math.min(row.onPlate, Math.max(lost, failedSince)), went }
+  })
+}
+
+/** "all 8 came off", "none of 8 came off", "6 of 8 came off". */
+export function piecesCount(rows: Pick<PrintPiece, 'onPlate' | 'bad'>[]): string {
+  const total = rows.reduce((n, r) => n + r.onPlate, 0)
+  const good = total - rows.reduce((n, r) => n + r.bad, 0)
+  if (total === 1) return good ? 'came off' : 'did not come off'
+  return good === total ? `all ${total} came off` : good === 0 ? `none of ${total} came off` : `${good} of ${total} came off`
 }
 
 /**
@@ -330,20 +399,25 @@ export function PlateCheck({
   jobId,
   sections,
   parts,
-  runIds,
+  run,
+  made,
   runs,
   slices,
   phase,
   kind,
   busy,
   onChanged,
+  onFailPiece,
 }: {
   ctx: ShopContext
   jobId: string
   /** The plate's objects, from its file. */
   sections: SliceSectionRow[]
   parts: PartRow[]
-  runIds: Set<string>
+  /** The one print whose pieces these are. */
+  run: PrintRunRow
+  /** Your own work: the pieces recorded with the project's prints. */
+  made: MadeItemRow[]
   /** Every print and plate on the project, to say where else a part printed. */
   runs: PrintRunRow[]
   slices: SliceImportRow[]
@@ -351,6 +425,9 @@ export function PlateCheck({
   kind: JobKind
   busy: boolean
   onChanged: () => Promise<void>
+  /** Your own work: a piece of this print the build sheet does not count was
+   *  bad after all. Opens the print's correction with that part failed. */
+  onFailPiece?: (partId: string) => void
 }) {
   const allowed = allowedStatuses(phase, kind)
   const canPass = allowed.includes('passed')
@@ -364,7 +441,14 @@ export function PlateCheck({
     const what = [r.materialName, time].filter(Boolean).join(' ')
     return [r.startedAt?.slice(0, 10), what].filter(Boolean).join(' · ') || null
   }
-  const rows = plateRows(sections, parts, runIds, describeRun)
+  const rows = printPieces(run, sections, parts, made, describeRun)
+  const toCheck = canPass ? rows.reduce((n, r) => n + (r.kind === 'mine' ? r.copies.filter((c) => c.state === 'printed').length : 0), 0) : 0
+  // Folded, unless there is something here to check. It opens by itself
+  // when that starts, and never closes by itself: Undo is in here.
+  const [open, setOpen] = useState(toCheck > 0)
+  useEffect(() => {
+    if (toCheck > 0) setOpen(true)
+  }, [toCheck > 0]) // eslint-disable-line react-hooks/exhaustive-deps
   const [failing, setFailing] = useState<string | null>(null)
   const [why, setWhy] = useState('')
   const [fix, setFix] = useState('')
@@ -378,9 +462,10 @@ export function PlateCheck({
   const [passIt, setPassIt] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  if (!rows.length || (!canPass && !canFail)) return null
+  if (!rows.length) return null
 
-  const waiting = (r: PlateRow) => r.copies.filter((c) => c.state === 'printed')
+  // Only this print's own copies: another print's are checked under it.
+  const waiting = (r: PlateRow) => (r.kind === 'mine' ? r.copies.filter((c) => c.state === 'printed') : [])
   const allWaiting = rows.flatMap(waiting)
 
   /** Move copies, one call per part, one after another. */
@@ -453,14 +538,85 @@ export function PlateCheck({
   }
 
   const off = busy || saving
-  const passedN = rows.reduce((a, r) => a + r.copies.filter((c) => c.state === 'passed').length, 0)
-  return (
-    <div className="objresults" role="group" aria-label="Check the pieces" data-testid="plate-check" style={{ marginTop: 10 }}>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
-        <span className="lbl">
-          Check the pieces — {rows.length} part{rows.length === 1 ? '' : 's'} on this plate
-          {passedN ? ` · ${passedN} passed` : ''}
+  /** What went wrong with one piece, asked under its row. */
+  const failForm = (key: string, c: Copy, label: string, later: PrintRunRow[]) => (
+    <div className="fld" style={{ margin: '4px 0 8px', padding: 8, background: 'var(--panel-3)', borderRadius: 6 }}>
+      {later.length > 0 && replaceWith !== undefined && (
+        <p className="hint" style={{ marginTop: 0 }} data-testid="replacement-answer">
+          {replaceWith
+            ? `Replaced by the ${describeRun(replaceWith) ?? 'later'} print${passIt ? ', which came off good — it passes.' : ' — check it on its plate.'}`
+            : 'Not replaced yet — it goes back to print again.'}{' '}
+          <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }} onClick={() => setAsking({ key, c, label, later })}>
+            change
+          </button>
+        </p>
+      )}
+      <label className="lbl">What went wrong</label>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+        {REASONS.map((x) => (
+          <button key={x} type="button" className={`chip ${why === x ? 'on' : ''}`} onClick={() => setWhy(x)}>
+            {x}
+          </button>
+        ))}
+      </div>
+      <input value={why} placeholder="Or say it in your words" aria-label={`What went wrong with ${label}`} onChange={(e) => setWhy(e.target.value)} />
+      <label className="lbl" style={{ marginTop: 6 }}>How to get it right next time (optional)</label>
+      <input value={fix} placeholder="Brim on, slow first layer, dry the spool…" aria-label="How to get it right next time" onChange={(e) => setFix(e.target.value)} />
+      {!replaceWith && (
+        <>
+          <label className="lbl" style={{ marginTop: 6 }} htmlFor={`fixed-${key}`}>
+            Fixed file (optional) — the re-sliced plate for the reprint
+          </label>
+          <input id={`fixed-${key}`} type="file" accept={SLICE_ACCEPT} onChange={(e) => setFixedFile(e.target.files?.[0] ?? null)} />
+        </>
+      )}
+      <div className="btnrow" style={{ marginTop: 6, alignItems: 'center' }}>
+        <button
+          type="button"
+          className="btn sm"
+          style={FAIL}
+          disabled={off || !why.trim() || (later.length > 0 && replaceWith === undefined)}
+          onClick={() => void failCopy(c, reprintNote(why, fix, null), replaceWith ? null : fixedFile, replaceWith ?? null, passIt)}
+        >
+          {replaceWith ? (passIt ? 'Fail it — replacement passes' : 'Fail it — replaced') : 'Send it back'}
+        </button>
+        <button type="button" className="btn sm ghost" onClick={() => setFailing(null)}>
+          Cancel
+        </button>
+        <span className="hint" style={{ margin: 0 }}>
+          {replaceWith
+            ? `Failed on its own plate; the ${describeRun(replaceWith) ?? 'later'} print counts as this copy${passIt ? ', passed.' : ', to check on its plate.'}`
+            : later.length > 0 && replaceWith === undefined
+              ? 'Say whether a later print replaced it first.'
+              : 'It goes back on the list to print again, with this reason.'}
         </span>
+      </div>
+    </div>
+  )
+
+  const passedN = rows.reduce((a, r) => a + (r.kind === 'mine' ? r.copies.filter((c) => c.state === 'passed').length : 0), 0)
+  const total = rows.reduce((n, r) => n + r.onPlate, 0)
+  const badN = rows.reduce((n, r) => n + r.bad, 0)
+  const day = run.startedAt?.slice(0, 10) ?? 'undated'
+  return (
+    <div className="printpieces" data-testid={`pieces-${run.id}`}>
+      <button
+        type="button"
+        className="piecestoggle"
+        aria-expanded={open}
+        aria-label={`Pieces of the ${day} print: ${piecesCount(rows)}`}
+        onClick={() => setOpen((x) => !x)}
+      >
+        <span className="caret" aria-hidden="true">▸</span>
+        {total === 1 ? 'Piece' : 'Pieces'}
+        <span style={{ color: badN === 0 ? 'var(--ok)' : badN === total ? 'var(--red)' : 'var(--warn)' }}>{piecesCount(rows)}</span>
+        {toCheck > 0 && <span style={{ color: 'var(--warn)' }}>{toCheck} to check</span>}
+        {passedN > 0 && <span style={{ color: 'var(--ok)' }}>{passedN} passed</span>}
+      </button>
+      {open && (
+    <div className="objresults" role="group" aria-label={`Pieces of the ${day} print`} data-testid="plate-check">
+      {(allWaiting.length > 0) && (canPass || canFail) && (
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
         {canPass && allWaiting.length > 1 && (
           <button type="button" className="btn sm" style={PASS} disabled={off} onClick={() => void move(allWaiting, 'passed', null)}>
             ✓ Pass all {allWaiting.length}
@@ -468,22 +624,70 @@ export function PlateCheck({
         )}
         {!canPass && <span className="hint" style={{ margin: 0 }}>Passing comes at Review; a bad piece can be failed now.</span>}
       </div>
+      )}
       {/* One row per PIECE: two copies of a part on the plate are two
           rows, each passed or failed on its own (CG, 26 Nov: "in case one of
           them was good but the other not"). A decision can be undone. */}
       {rows.flatMap((r) => {
         const name = r.part.label.replace(/\.(stl|3mf|obj|step|stp)(?=\s*\(|$)/i, '')
-        const note =
-          r.kind === 'elsewhere'
-            ? `also printed on ${r.where ?? 'another plate'}`
-            : r.kind === 'reprinted'
-              ? `failed here — reprinted on ${r.where ?? 'another plate'}, check it there`
-              : r.kind === 'none'
-                ? 'not marked printed'
-                : ''
+        const gone = r.onPlate > 1 ? `${r.lost} of ${r.onPlate} failed with this print` : 'failed with this print'
+        const note = [
+          r.lost > 0 && !(r.kind === 'mine' && r.copies.every((c) => c.state === 'reprint')) && r.kind !== 'reprinted' ? gone : '',
+          r.went ?? '',
+          r.kind === 'reprinted'
+            ? `failed here — reprinted on ${r.where ?? 'another plate'}, check it there`
+            : r.kind === 'none' && r.lost === 0
+              ? 'not marked printed'
+              : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        // The build sheet counts another print's copy of this part. What this
+        // print made is said here; that copy is passed or failed over there.
+        // It was failed from here before, and the wrong print took the blame
+        // (Chach, 21 Dec 2026).
+        if (r.kind === 'elsewhere') {
+          const c = r.copies.find((x) => x.state === 'printed')
+          const later = c ? replacementCandidates(c, runs, slices) : []
+          const here = later.find((x) => x.id === run.id)
+          const good = r.lost < r.onPlate
+          const key = c ? `${r.part.id}:${c.copy}` : r.part.id
+          return [
+            <div key={r.part.id}>
+              <div className={`objrow ${good ? '' : 'failed'}`.trim()} data-testid={`piece-${name.toLowerCase()}`}>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  {r.onPlate > 1 ? `${r.onPlate} × ${name}` : name}
+                  <span className="pmeta" style={{ marginLeft: 8 }}>
+                    {/* Your own work has no build sheet on the page to be counted on. */}
+                    {[note || 'came off', kind === 'inhouse' ? '' : `the build sheet counts the one from ${r.where ?? 'another print'}`].filter(Boolean).join(' · ')}
+                  </span>
+                </span>
+                {good && canFail && onFailPiece && (
+                  <button type="button" className="btn sm" style={FAIL} disabled={off} title="Opens this print's correction with this piece failed." onClick={() => onFailPiece(r.part.id)}>
+                    ✕ Fail
+                  </button>
+                )}
+                {/* Printed here again, but the copy is the earlier print's:
+                    was this the reprint of a bad one? */}
+                {good && canFail && c && here && (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    disabled={off}
+                    title={`If the ${r.where ?? 'earlier'} piece was bad and this print replaced it`}
+                    onClick={() => setAsking({ key, c, label: name, later, start: here.id })}
+                  >
+                    Replaced a bad one?
+                  </button>
+                )}
+              </div>
+              {c && failing === key && failForm(key, c, name, later)}
+            </div>,
+          ]
+        }
         if (!r.copies.length)
           return [
-            <div key={r.part.id} className="objrow" data-testid={`piece-${name.toLowerCase()}`}>
+            <div key={r.part.id} className={`objrow ${r.bad >= r.onPlate ? 'failed' : ''}`.trim()} data-testid={`piece-${name.toLowerCase()}`}>
               <span style={{ flex: 1, minWidth: 0 }}>
                 {name}
                 <span className="pmeta" style={{ marginLeft: 8 }}>{note}</span>
@@ -513,8 +717,6 @@ export function PlateCheck({
           const label = many ? `${name} · copy ${c.copy}` : name
           const testid = `piece-${name.toLowerCase()}${many ? `-${c.copy}` : ''}`
           const later = replacementCandidates(c, runs, slices)
-          // On a plate that printed it again: this plate's own print, if it could be the replacement.
-          const here = r.kind === 'elsewhere' ? later.find((x) => runIds.has(x.id)) ?? null : null
           return (
             <div key={key}>
               <div className={`objrow ${c.state === 'reprint' ? 'failed' : ''}`.trim()} data-testid={testid}>
@@ -547,21 +749,8 @@ export function PlateCheck({
                         ✕ Fail
                       </button>
                     )}
-                    {/* Printed here again, but the copy is the earlier
-                        print's: was this the reprint of a bad one? */}
-                    {canFail && here && (
-                      <button
-                        type="button"
-                        className="btn sm ghost"
-                        disabled={off}
-                        title={`If the ${r.where ?? 'earlier'} piece was bad and this print replaced it`}
-                        onClick={() => setAsking({ key, c, label, later, start: here.id })}
-                      >
-                        Replaced a bad one?
-                      </button>
-                    )}
                   </span>
-                ) : c.state === 'passed' || c.state === 'reprint' ? (
+                ) : (c.state === 'passed' || c.state === 'reprint') && allowed.length > 0 ? (
                   // Marked the wrong one: back to "printed, not checked yet".
                   // A failed copy that has been reprinted is past undoing here.
                   <button
@@ -580,60 +769,7 @@ export function PlateCheck({
                   </button>
                 ) : null}
               </div>
-              {failing === key && (
-                <div className="fld" style={{ margin: '4px 0 8px', padding: 8, background: 'var(--panel-3)', borderRadius: 6 }}>
-                  {later.length > 0 && replaceWith !== undefined && (
-                    <p className="hint" style={{ marginTop: 0 }} data-testid="replacement-answer">
-                      {replaceWith
-                        ? `Replaced by the ${describeRun(replaceWith) ?? 'later'} print${passIt ? ', which came off good — it passes.' : ' — check it on its plate.'}`
-                        : 'Not replaced yet — it goes back to print again.'}{' '}
-                      <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0, display: 'inline', padding: 0 }} onClick={() => setAsking({ key, c, label, later })}>
-                        change
-                      </button>
-                    </p>
-                  )}
-                  <label className="lbl">What went wrong</label>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-                    {REASONS.map((x) => (
-                      <button key={x} type="button" className={`chip ${why === x ? 'on' : ''}`} onClick={() => setWhy(x)}>
-                        {x}
-                      </button>
-                    ))}
-                  </div>
-                  <input value={why} placeholder="Or say it in your words" aria-label={`What went wrong with ${label}`} onChange={(e) => setWhy(e.target.value)} />
-                  <label className="lbl" style={{ marginTop: 6 }}>How to get it right next time (optional)</label>
-                  <input value={fix} placeholder="Brim on, slow first layer, dry the spool…" aria-label="How to get it right next time" onChange={(e) => setFix(e.target.value)} />
-                  {!replaceWith && (
-                    <>
-                      <label className="lbl" style={{ marginTop: 6 }} htmlFor={`fixed-${key}`}>
-                        Fixed file (optional) — the re-sliced plate for the reprint
-                      </label>
-                      <input id={`fixed-${key}`} type="file" accept={SLICE_ACCEPT} onChange={(e) => setFixedFile(e.target.files?.[0] ?? null)} />
-                    </>
-                  )}
-                  <div className="btnrow" style={{ marginTop: 6, alignItems: 'center' }}>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      style={FAIL}
-                      disabled={off || !why.trim() || (later.length > 0 && replaceWith === undefined)}
-                      onClick={() => void failCopy(c, reprintNote(why, fix, null), replaceWith ? null : fixedFile, replaceWith ?? null, passIt)}
-                    >
-                      {replaceWith ? (passIt ? 'Fail it — replacement passes' : 'Fail it — replaced') : 'Send it back'}
-                    </button>
-                    <button type="button" className="btn sm ghost" onClick={() => setFailing(null)}>
-                      Cancel
-                    </button>
-                    <span className="hint" style={{ margin: 0 }}>
-                      {replaceWith
-                        ? `Failed on its own plate; the ${describeRun(replaceWith) ?? 'later'} print counts as this copy${passIt ? ', passed.' : ', to check on its plate.'}`
-                        : later.length > 0 && replaceWith === undefined
-                          ? 'Say whether a later print replaced it first.'
-                          : 'It goes back on the list to print again, with this reason.'}
-                    </span>
-                  </div>
-                </div>
-              )}
+              {failing === key && failForm(key, c, label, later)}
             </div>
           )
         })
@@ -663,6 +799,8 @@ export function PlateCheck({
         <div className="attn crit" role="alert" style={{ marginTop: 6 }}>
           <span>{error}</span>
         </div>
+      )}
+    </div>
       )}
     </div>
   )

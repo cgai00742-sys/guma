@@ -2574,11 +2574,11 @@ function MadeItems({
       setError(e instanceof Error ? e.message : String(e))
     }
   }, [ctx.shop.id, detail.jobId, setError])
-  // Read again whenever a print is recorded, corrected or removed.
-  const runKey = detail.runs.map((r) => `${r.id}:${r.unitsUsed}:${r.outcome}`).join('|')
+  // Read again whenever a print is recorded, corrected or removed -- also a
+  // correction that changed only which pieces failed.
   useEffect(() => {
     void load()
-  }, [load, runKey])
+  }, [load, detail.runs])
 
   async function act(fn: () => Promise<unknown>, msg?: string) {
     setBusy(true)
@@ -2689,32 +2689,46 @@ function MadeItems({
             Nothing waiting. Record a plate above and what came off it lands here.
           </div>
         ) : (
-          <table className="madelist">
-            <tbody>
-              {unplaced.map((i) => (
-                <tr key={i.id}>
-                  <td style={{ width: 28 }}>
-                    <input
-                      type="checkbox"
-                      aria-label={`Pick ${i.label} from ${i.printedOn ?? 'a print'}`}
-                      checked={picked.has(i.id)}
-                      onChange={(e) => pick([i.id], e.target.checked)}
-                    />
-                  </td>
-                  <td>
-                    <span className="pn">{i.label}</span>
-                    <span className="pmeta">
-                      {' '}
-                      · {i.printedOn ?? '—'}
-                      {i.fileName ? ` · ${i.fileName}` : ''}
-                    </span>
-                  </td>
-                  <td className="r mono">{i.grams != null ? `${Math.round(i.grams)} g` : ''}</td>
-                  <td className="r mono">{money(i.unitCost)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          byPrint(unplaced).map((g, gi) => (
+            <details key={g.key} className="madeprint" open={gi === 0 || undefined} data-testid={`made-${g.key}`}>
+              <summary>
+                <span className="caret" aria-hidden="true">▸</span>
+                <input
+                  type="checkbox"
+                  aria-label={`Pick every piece of the ${g.printedOn ?? 'undated'} print`}
+                  checked={g.items.every((i) => picked.has(i.id))}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => pick(g.items.map((i) => i.id), e.target.checked)}
+                />
+                <span className="pn">{g.printedOn ?? 'No print date'}</span>
+                <span className="pmeta">
+                  {g.items.length} piece{g.items.length === 1 ? '' : 's'} · {money(g.items.reduce((t, i) => t + i.unitCost, 0))}
+                  {g.fileName ? ` · ${g.fileName}` : ''}
+                </span>
+              </summary>
+              <table className="madelist">
+                <tbody>
+                  {g.items.map((i) => (
+                    <tr key={i.id}>
+                      <td style={{ width: 28 }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Pick ${i.label} from ${i.printedOn ?? 'a print'}`}
+                          checked={picked.has(i.id)}
+                          onChange={(e) => pick([i.id], e.target.checked)}
+                        />
+                      </td>
+                      <td>
+                        <span className="pn">{i.label}</span>
+                      </td>
+                      <td className="r mono">{i.grams != null ? `${Math.round(i.grams)} g` : ''}</td>
+                      <td className="r mono">{money(i.unitCost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          ))
         )}
         {noFile.length > 0 && (
           <div className="btnrow" style={{ marginTop: 8, alignItems: 'flex-end' }} role="group" aria-label="Pieces from a print with no file">
@@ -3134,22 +3148,41 @@ function MadeItems({
                 )}
               </div>
             ))}
-            {failed.map((i) => (
-              <div key={i.id} className="histitem">
-                <span style={{ color: 'var(--red)' }}>✕</span>
-                <span>
-                  {i.label} failed · {i.grams != null ? `${Math.round(i.grams)} g · ` : ''}
-                  {money(i.unitCost)} lost
-                </span>
-                <span className="pmeta">{i.printedOn}</span>
-                {i.note && <div className="histnote">{i.note}</div>}
-              </div>
+            {byPrint(failed).map((g) => (
+              <details key={g.key} className="madeprint" data-testid={`lost-${g.key}`}>
+                <summary>
+                  <span className="caret" aria-hidden="true">▸</span>
+                  <span style={{ color: 'var(--red)' }}>✕</span>
+                  <span className="pn">{g.printedOn ?? 'No print date'}</span>
+                  <span className="pmeta">
+                    {g.items.length} failed · {money(g.items.reduce((t, i) => t + i.unitCost, 0))} lost
+                    {g.fileName ? ` · ${g.fileName}` : ''}
+                  </span>
+                </summary>
+                {g.items.map((i) => (
+                  <div key={i.id} className="histitem">
+                    <span>
+                      {i.label} failed · {i.grams != null ? `${Math.round(i.grams)} g · ` : ''}
+                      {money(i.unitCost)} lost
+                    </span>
+                    {i.note && <div className="histnote">{i.note}</div>}
+                  </div>
+                ))}
+              </details>
             ))}
           </details>
         )}
       </div>
     </section>
   )
+}
+
+/** Made pieces under the print they came off, in the order they arrive
+ *  (newest print first). */
+function byPrint(items: MadeItemRow[]): { key: string; printedOn: string | null; fileName: string | null; items: MadeItemRow[] }[] {
+  const by = new Map<string, MadeItemRow[]>()
+  for (const i of items) by.set(i.runId ?? 'none', [...(by.get(i.runId ?? 'none') ?? []), i])
+  return [...by].map(([key, xs]) => ({ key, printedOn: xs[0].printedOn, fileName: xs[0].fileName, items: xs }))
 }
 
 /** One file read and waiting for a yes: everything the review card asks. */
@@ -3942,6 +3975,18 @@ function SliceRuns({
   const [sorting, setSorting] = useState<string | null>(null)
   /** Your own work: what came off, object by object (CG, 21 Oct). */
   const mine = detail.facts.kind === 'inhouse'
+  /** The pieces recorded with each print, to list them under it. */
+  const [made, setMade] = useState<MadeItemRow[]>([])
+  useEffect(() => {
+    if (!mine) return
+    let live = true
+    listMadeItems(ctx.shop.id, detail.jobId)
+      .then((items) => live && setMade(items))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [detail, ctx.shop.id, mine])
   /**
    * Pictures and sliced dates for plates imported before Guma read them
    * (CG, 22 Oct): each kept file is read once, quietly, one at a time.
@@ -4209,9 +4254,28 @@ function SliceRuns({
   const hrs = (m: number | null) =>
     m == null ? null : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`
 
-  function openCorrect(s: (typeof detail.slices)[number], run: PrintRunRow, outcome?: RunOutcome) {
+  function openCorrect(s: (typeof detail.slices)[number], run: PrintRunRow, outcome?: RunOutcome, failPart?: string) {
     setError(null)
-    setResults(mine ? objectsOf(s, detail.parts).map((o) => ({ ...o, failed: false, weighed: null })) : [])
+    // What this print is already recorded as having lost stays ticked --
+    // saving rewrites its pieces, so starting clean would bring those back.
+    const lost = made.filter((m) => m.runId === run.id && m.status === 'failed')
+    const failSecs = new Set(s.sections.filter((x) => failPart && x.partId === failPart).map((x) => x.id))
+    let asked = false
+    setResults(
+      mine
+        ? objectsOf(s, detail.parts).map((o) => {
+            const i = run.outcome === 'success' ? lost.findIndex((m) => m.sectionId === o.sectionId) : -1
+            if (i >= 0) {
+              const [m] = lost.splice(i, 1)
+              return { ...o, failed: true, weighed: m.grams }
+            }
+            // One piece at a time: two of a part on the plate, one is bad.
+            const now = !asked && !!o.sectionId && failSecs.has(o.sectionId)
+            if (now) asked = true
+            return { ...o, failed: now, weighed: null }
+          })
+        : [],
+    )
     setOpenId(s.id)
     setCorrecting(run)
     setMarkParts(true)
@@ -4416,22 +4480,26 @@ function SliceRuns({
             all.push({ label: detail.parts.find((p) => p.id === sec.partId)?.label ?? sec.label, qty: Math.max(1, sec.qty ?? 1) })
           return all.length ? [piecesSummary(all)] : []
         })()
-        const latest = runs[0]
+        // The print the heading speaks for: the latest -- and of a failed and
+        // a good one on the same day, the good one (Chach, 21 Dec 2026: a
+        // plate canceled at 4 minutes and then printed clean read "failed").
+        const latest = runs.find((r) => r.outcome === 'success' && r.startedAt?.slice(0, 10) === runs[0].startedAt?.slice(0, 10)) ?? runs[0]
         // Where pieces are passed here, "printed" in green read as done
         // with a piece still unchecked on the plate (CG, 9 Dec: the 32"
         // Anson's gate at 0 of 5, every plate green). Say what is left.
         const toCheck =
           latest?.outcome === 'success' && allowedStatuses(detail.phase, detail.facts.kind).includes('passed')
-            ? plateRows(s.sections, detail.parts, runIds, () => null).reduce((n, r) => n + r.copies.filter((c) => c.state === 'printed').length, 0)
+            ? plateRows(s.sections, detail.parts, runIds, () => null).reduce((n, r) => n + (r.kind === 'mine' ? r.copies.filter((c) => c.state === 'printed').length : 0), 0)
             : 0
-        const printed = runs.length > 1 ? `printed · ${runs.length} prints` : 'printed'
+        const mixed = failed > 0 && failed < runs.length ? ` · ${runs.length - failed} of ${runs.length} prints came off` : ''
+        const printed = mixed ? `printed${mixed}` : runs.length > 1 ? `printed · ${runs.length} prints` : 'printed'
         const status = !latest
           ? { cls: '', text: 'not printed yet' }
           : latest.outcome === 'success'
             ? toCheck > 0
               ? { cls: 'warn', text: `${printed} · ${toCheck} to check` }
               : { cls: 'ok', text: printed }
-            : { cls: 'crit', text: latest.outcome === 'failed' ? 'failed' : 'stopped part way' }
+            : { cls: 'crit', text: `${mixed ? 'last print ' : ''}${latest.outcome === 'failed' ? 'failed' : 'stopped part way'}${mixed}` }
         return (
           <div className={`plate ${status.cls === 'ok' ? 'done' : ''}`.trim()} key={s.id} data-testid={`plate-${s.id}`} data-plate-ids={g.ids.join(' ')}>
             <div className="platehead">
@@ -4466,17 +4534,17 @@ function SliceRuns({
                 <div className="platestats" data-testid={`plate-stats-${s.id}`}>
                   <span>
                     <i>Printed</i>
-                    <b>{runs[0]?.startedAt ? runs[0].startedAt.slice(0, 10) : 'not yet'}</b>
+                    <b>{latest?.startedAt ? latest.startedAt.slice(0, 10) : 'not yet'}</b>
                   </span>
                   <span>
-                    <i>{runs[0] ? 'Took' : 'Will take'}</i>
-                    <b>{runs[0] ? fmtHours(runs[0].hours ?? 0) : s.estMinutes != null ? `~${hrs(s.estMinutes)}` : '—'}</b>
+                    <i>{latest ? 'Took' : 'Will take'}</i>
+                    <b>{latest ? fmtHours(latest.hours ?? 0) : s.estMinutes != null ? `~${hrs(s.estMinutes)}` : '—'}</b>
                   </span>
                   <span>
                     <i>Filament</i>
                     <b>
-                      {runs[0]
-                        ? `${Math.round(runs[0].unitsUsed ?? 0)} ${runs[0].unit ?? 'g'}`
+                      {latest
+                        ? `${Math.round(latest.unitsUsed ?? 0)} ${latest.unit ?? 'g'}`
                         : s.estGrams != null
                           ? `~${Math.round(s.estGrams)} g`
                           : '—'}
@@ -4494,7 +4562,7 @@ function SliceRuns({
                   {s.slicedAt ? `sliced ${s.slicedAt.slice(0, 10)} · ` : ''}
                   {s.printerName ?? s.printerModel ?? 'machine not matched'}
                   {s.materialName ? ` · ${s.materialName}` : s.materialText ? ` · ${s.materialText}` : ''}
-                  {runs[0] && s.estMinutes != null ? ` · file says ~${hrs(s.estMinutes)}` : ''}
+                  {latest && s.estMinutes != null ? ` · file says ~${hrs(s.estMinutes)}` : ''}
                   {runs[0] && s.estGrams != null ? `, ~${Math.round(s.estGrams)} g` : ''}
                   {` · imported ${s.importedAt.slice(0, 10)}`}
                   {g.uploads > 1 ? ` · uploaded ${g.uploads} times — counted once` : ''}
@@ -4746,6 +4814,23 @@ function SliceRuns({
                     photo={photoRefs[r.id] ? <PrintPhotoLink ctx={ctx} inboxId={photoRefs[r.id]} /> : null}
                     parts={detail.parts}
                     hideMarks={mine}
+                    pieces={!s.sections.some((sec) => sec.partId) ? undefined : (
+                      <PlateCheck
+                        ctx={ctx}
+                        jobId={detail.jobId}
+                        sections={s.sections}
+                        parts={detail.parts}
+                        run={r}
+                        made={made}
+                        runs={detail.runs}
+                        slices={detail.slices}
+                        phase={detail.phase}
+                        kind={detail.facts.kind}
+                        busy={busy || saving}
+                        onChanged={onChanged}
+                        onFailPiece={mine && openId !== s.id && r.outcome === 'success' ? (partId) => openCorrect(s, r, objectsOf(s, detail.parts).length === 1 ? 'failed' : undefined, partId) : undefined}
+                      />
+                    )}
                     busy={busy || saving}
                     onCorrect={openId === s.id ? undefined : () => openCorrect(s, r)}
                     onRemove={async (undo) => {
@@ -4769,28 +4854,10 @@ function SliceRuns({
                 )}
               </div>
             )}
-            {/* Pass or fail what it made, here beside its prints and photo
-                (CG, 25 Nov) -- not on a list of parts further up. */}
-            {runs.length > 0 && (
-              <PlateCheck
-                ctx={ctx}
-                jobId={detail.jobId}
-                sections={s.sections}
-                parts={detail.parts}
-                runIds={runIds}
-                runs={detail.runs}
-                slices={detail.slices}
-                phase={detail.phase}
-                kind={detail.facts.kind}
-                busy={busy || saving}
-                onChanged={onChanged}
-              />
-            )}
             {/* Recorded as clean, but a copy this plate prints has been
                 failed since -- the record and the build sheet disagree.
                 Say so where the fix is (CG, 14 Oct). */}
             {(() => {
-              const latest = runs[0]
               if (!latest || latest.outcome !== 'success' || openId === s.id) return null
               const onPlate = new Set(g.ids.flatMap((id) => detail.slices.find((x) => x.id === id)?.sections ?? []).map((sec) => sec.partId))
               const failedHere = detail.parts.filter((p) => onPlate.has(p.id) && statesOf(p).includes('reprint'))
@@ -6679,7 +6746,6 @@ function TookTotals({
   // And on your own work, the objects that failed on a plate that otherwise
   // came off (CG, 21 Oct) -- each one's grams and its share of the print.
   const [pieces, setPieces] = useState<MadeItemRow[]>([])
-  const runKey = detail.runs.map((r) => `${r.id}:${r.unitsUsed}:${r.outcome}`).join('|')
   useEffect(() => {
     if (detail.facts.kind !== 'inhouse') return
     let live = true
@@ -6689,7 +6755,7 @@ function TookTotals({
     return () => {
       live = false
     }
-  }, [ctx.shop.id, detail.jobId, detail.facts.kind, runKey])
+  }, [ctx.shop.id, detail.jobId, detail.facts.kind, detail.runs])
   const okRuns = new Set(detail.runs.filter((r) => r.outcome === 'success').map((r) => r.id))
   const partFails = pieces.filter((p) => p.status === 'failed' && p.runId && okRuns.has(p.runId))
   const lostU = lostRunsU + partFails.reduce((t, p) => t + (p.grams ?? 0), 0)
@@ -7385,11 +7451,11 @@ function QcWaiting({ detail, onGo }: { detail: ProjectDetail; onGo: () => void }
                   onClick={() => {
                     onGo()
                     requestAnimationFrame(() =>
-                      document.querySelector(`[data-plate-ids~="${slice}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                      (document.querySelector(`[data-testid="print-${w.runId}"]`) ?? document.querySelector(`[data-plate-ids~="${slice}"]`))?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
                     )
                   }}
                 >
-                  go to its plate ↓
+                  go to its print ↓
                 </button>
               </>
             )}
@@ -9160,7 +9226,10 @@ function PrintLine({
   showFile,
   hideMarks = false,
   photo,
+  pieces,
 }: {
+  /** What this print made, folded under its line. */
+  pieces?: React.ReactNode
   /** The end-of-print photo it was approved on, when it has one. */
   photo?: React.ReactNode
   run: PrintRunRow
@@ -9207,8 +9276,9 @@ function PrintLine({
         {showFile ? ` · ${showFile}` : ''}
         {/* Grouped like the plate: "printed 7 × Gu'ut lucha", not every
             instance with its copy number (CG, 25 Nov). One copy of one
-            thing still says which copy. */}
-        {marked.length > 0 &&
+            thing still says which copy. Where the pieces are listed under
+            the line, they are not said twice. */}
+        {marked.length > 0 && !pieces &&
           ` · ${r.outcome === 'success' ? 'printed' : 'failed'} ${
             marked.length === 1 && marked[0].copies.length <= 3
               ? `${marked[0].label} #${marked[0].copies.join(', #')}`
@@ -9247,6 +9317,7 @@ function PrintLine({
       </span>
       {r.failureReason && <div className="histnote">{r.failureReason}</div>}
       {note && <div className="histnote">{note}</div>}
+      {pieces}
       {removing && (
         <div className="attn crit" role="alertdialog" aria-label="Remove this print" style={{ marginTop: 6, width: '100%' }}>
           <div>
