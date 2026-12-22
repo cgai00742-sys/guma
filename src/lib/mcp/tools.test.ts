@@ -406,6 +406,14 @@ describe('guma_advance_stage', () => {
     expect(moved.phase).toBe('approval')
     expect(moved.stage).toBe('Client approval')
   })
+
+  it('takes the shop’s own work from Working straight to Made', async () => {
+    const k = await setup()
+    const { job_id } = await k.call('guma_create_inhouse', { title: 'Hawaiʻi Set' })
+    await k.call('guma_log_work', { job_id, kind: 'design', hours: 1 })
+    expect(await k.call('guma_project', { job_id })).toMatchObject({ stage: 'Working', gate: { next_stage: 'Made' } })
+    expect(await k.call('guma_advance_stage', { job_id })).toMatchObject({ phase: 'review', stage: 'Made' })
+  })
 })
 
 describe('logging what actually happened', () => {

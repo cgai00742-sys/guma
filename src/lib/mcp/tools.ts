@@ -44,7 +44,7 @@ import {
   type ShopContext,
   type WorkKind,
 } from '../data.types'
-import { GATES, PHASE_LABEL, flagsFor, gateStatus, nextPhase } from '../gates'
+import { GATES, flagsFor, gateStatus, nextPhase, phaseLabel } from '../gates'
 import { todayISO } from '../dates'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
@@ -263,7 +263,7 @@ export function buildTools(): ToolDef[] {
             title: r.title,
             client: r.clientName,
             phase: r.phase,
-            stage: PHASE_LABEL[r.phase],
+            stage: phaseLabel(r.phase, r.facts.kind),
             priority: r.priority,
             is_draft: r.facts.takenInAt === null,
             quote_status: r.quoteStatus,
@@ -297,13 +297,13 @@ export function buildTools(): ToolDef[] {
           // the screen; sent here they made a 17-plate project 1.2 MB, more
           // than Claude can read back (CG's RS850, 24 Nov).
           slices: d.slices.map(({ thumbnail: _t, progress: _p, ...rest }) => rest),
-          stage: PHASE_LABEL[d.phase],
+          stage: phaseLabel(d.phase, d.facts.kind),
           gate: {
             cleared: gate.done,
             total: gate.total,
             blocked: gate.blocked,
             reason: gate.reason,
-            next_stage: gate.next ? PHASE_LABEL[gate.next] : null,
+            next_stage: gate.next ? phaseLabel(gate.next, d.facts.kind) : null,
             items: gate.items.map((i) => ({
               key: i.key,
               label: i.label,
@@ -450,10 +450,10 @@ export function buildTools(): ToolDef[] {
         }
         const gate = gateStatus(d.phase, d.gates[d.phase] ?? {}, d.facts)
         if (gate.blocked) throw new Error(`Cannot advance: ${gate.reason}`)
-        const next = nextPhase(d.phase)
+        const next = nextPhase(d.phase, d.facts.kind)
         if (!next) throw new Error('Already at the last stage.')
         await local.updateJobPhase(ctx.shop.id, String(a.job_id), ctx.profile.id, next)
-        return { ok: true, phase: next, stage: PHASE_LABEL[next] }
+        return { ok: true, phase: next, stage: phaseLabel(next, d.facts.kind) }
       },
     },
 
