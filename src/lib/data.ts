@@ -23,6 +23,7 @@
  * shared interface) are re-exported directly from data.types.ts rather than
  * routed through either backend, since both backends already do the same.
  */
+import type { PieceSize } from './pieceSize'
 import type { MaterialRunAt, SpoolInput, SpoolRow } from './data.types'
 import type { ClientShelfRow, SettleInput, InboxAddInput, InboxDecision, InboxRow, InboxStatus, InboxPhotoKind, InboxPictures } from './data.types'
 import type { PersonInput } from './people'
@@ -662,6 +663,13 @@ export async function importSlice(
   input: SliceImportInput,
 ): Promise<SliceImportResult> {
   return (await backend()).importSlice(shopId, jobId, actorId, input)
+}
+
+export async function sectionSizes(shopId: string, jobId: string): Promise<Record<string, PieceSize[] | null>> {
+  return (await backend()).sectionSizes(shopId, jobId)
+}
+export async function saveSectionSizes(shopId: string, sizes: Record<string, PieceSize[]>): Promise<void> {
+  return (await backend()).saveSectionSizes(shopId, sizes)
 }
 
 export async function sliceFileContent(

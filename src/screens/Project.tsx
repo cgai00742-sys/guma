@@ -182,6 +182,7 @@ import { fmtMinutes, progressAt, type ProgressPoint } from '../lib/gcodeWalk'
 import { sameSliceFile, uniqueLabel, type PrintRunRow, type SliceImportRow, type StockHoldRow } from '../lib/data.types'
 import { splitJobCost } from '../lib/selling'
 import { fileExtras, type FileExtras } from '../lib/fileExtras'
+import { PieceSizeNote, PieceSizesProvider } from '../components/PieceSizes'
 import { gramsUsed, plateObjects, assemblyStatus, madeFromPrint, objectsOf, type ObjectResult, type PlateObject } from '../lib/madeItems'
 import type { MadeItemRow, AssemblyRow, ProductFamily, ShopColor } from '../lib/data.types'
 import ColorPick, { ColorChip } from '../components/ColorPick'
@@ -1237,6 +1238,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
   const behind = isDraft ? [] : stagesBehind(detail.phase, detail.facts.kind)
 
   return (
+    <PieceSizesProvider shopId={ctx.shop.id} jobId={detail.jobId} slices={detail.slices}>
     <div className="wrap" style={{ paddingTop: 16, paddingBottom: 96 }}>
       <div style={{ marginBottom: 10 }}>
         <Link to="/projects" className="linkbtn" style={{ fontSize: 12, width: 'auto', display: 'inline' }}>
@@ -1788,6 +1790,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         )}
       </div>
     </div>
+    </PieceSizesProvider>
   )
 }
 
@@ -2720,6 +2723,7 @@ function MadeItems({
                       </td>
                       <td>
                         <span className="pn">{i.label}</span>
+                        <PieceSizeNote sections={[i.sectionId]} />
                       </td>
                       <td className="r mono">{i.grams != null ? `${Math.round(i.grams)} g` : ''}</td>
                       <td className="r mono">{money(i.unitCost)}</td>

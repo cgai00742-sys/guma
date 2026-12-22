@@ -73,3 +73,9 @@ export function sizeWords(sizes: PieceSize[] | undefined): string | null {
   const [low, high] = [mm(Math.min(...all)), mm(Math.max(...all))]
   return low === high ? `${high} mm across` : `${low} to ${high} mm across`
 }
+
+/** How the size was come by, and the box it fits in, for the tooltip. */
+export function sizeTip(sizes: PieceSize[]): string {
+  const box = sizes.length === 1 ? `. Fits a ${sizes[0].long} × ${sizes[0].short} mm rectangle` : ''
+  return `Measured from the print file, corner to corner${box}.`
+}

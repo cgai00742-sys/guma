@@ -25,6 +25,7 @@ import { allowedStatuses, reprintNote } from '../lib/parts'
 import { statesOf } from '../lib/copies'
 import { importFixedFile } from '../lib/fixedFile'
 import { SLICE_ACCEPT } from '../lib/sliceImport'
+import { PieceSizeNote } from './PieceSizes'
 import { PlatePictures, useRunPhotoRefs } from './PrintPhotos'
 
 /** "Gu'ut lucha (Instance 3)", "Gu'ut lucha.stl" -> "Gu'ut lucha". */
@@ -630,6 +631,7 @@ export function PlateCheck({
           them was good but the other not"). A decision can be undone. */}
       {rows.flatMap((r) => {
         const name = r.part.label.replace(/\.(stl|3mf|obj|step|stp)(?=\s*\(|$)/i, '')
+        const size = <PieceSizeNote sections={sections.filter((s) => s.partId === r.part.id).map((s) => s.id)} />
         const gone = r.onPlate > 1 ? `${r.lost} of ${r.onPlate} failed with this print` : 'failed with this print'
         const note = [
           r.lost > 0 && !(r.kind === 'mine' && r.copies.every((c) => c.state === 'reprint')) && r.kind !== 'reprinted' ? gone : '',
@@ -657,6 +659,7 @@ export function PlateCheck({
               <div className={`objrow ${good ? '' : 'failed'}`.trim()} data-testid={`piece-${name.toLowerCase()}`}>
                 <span style={{ flex: 1, minWidth: 0 }}>
                   {r.onPlate > 1 ? `${r.onPlate} × ${name}` : name}
+                  {size}
                   <span className="pmeta" style={{ marginLeft: 8 }}>
                     {/* Your own work has no build sheet on the page to be counted on. */}
                     {[note || 'came off', kind === 'inhouse' ? '' : `the build sheet counts the one from ${r.where ?? 'another print'}`].filter(Boolean).join(' · ')}
@@ -690,6 +693,7 @@ export function PlateCheck({
             <div key={r.part.id} className={`objrow ${r.bad >= r.onPlate ? 'failed' : ''}`.trim()} data-testid={`piece-${name.toLowerCase()}`}>
               <span style={{ flex: 1, minWidth: 0 }}>
                 {name}
+                {size}
                 <span className="pmeta" style={{ marginLeft: 8 }}>{note}</span>
               </span>
               {/* Linked to the wrong print: undo, back to failed here. Once
@@ -722,6 +726,7 @@ export function PlateCheck({
               <div className={`objrow ${c.state === 'reprint' ? 'failed' : ''}`.trim()} data-testid={testid}>
                 <span style={{ flex: 1, minWidth: 0 }}>
                   {label}
+                  {size}
                   <span className="pmeta" style={{ marginLeft: 8 }}>
                     {[
                       c.state === 'passed' ? '✓ passed' : c.state === 'reprint' ? '✕ failed — going back' : '',

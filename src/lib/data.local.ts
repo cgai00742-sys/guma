@@ -22,6 +22,7 @@
  * Treat it as a strong draft, not a proven one, until Phase 4's parity task
  * is checked off.
  */
+import type { PieceSize } from './pieceSize'
 import { lessonFrom } from './loop'
 import { cleanLabel } from './selling'
 import type { FrozenPrice } from './draftQuote'
@@ -4824,6 +4825,25 @@ function parseNotes(raw: string | null): string[] {
   } catch {
     return []
   }
+}
+
+/** The real size of every object on a project's plates (0058), by its line
+ *  on the plate; null where the file has not been looked at. */
+export async function sectionSizes(shopId: string, jobId: string): Promise<Record<string, PieceSize[] | null>> {
+  const d = await db()
+  const rows = await d.select<{ id: string; sizes: string | null }[]>(
+    `select s.id, s.sizes from slice_sections s
+       join slice_imports i on i.id = s.import_id
+      where i.shop_id = ? and i.job_id = ?`,
+    [shopId, jobId],
+  )
+  return Object.fromEntries(rows.map((r) => [r.id, r.sizes == null ? null : (JSON.parse(r.sizes) as PieceSize[])]))
+}
+
+export async function saveSectionSizes(shopId: string, sizes: Record<string, PieceSize[]>): Promise<void> {
+  const d = await db()
+  for (const [id, s] of Object.entries(sizes))
+    await d.execute('update slice_sections set sizes = ? where id = ? and import_id in (select id from slice_imports where shop_id = ?)', [JSON.stringify(s), id, shopId])
 }
 
 /** Forget an import. The build-sheet parts it created are left alone --

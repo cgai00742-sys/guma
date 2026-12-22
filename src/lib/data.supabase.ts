@@ -9,6 +9,7 @@
  * see supabase.ts) never happens in the desktop build once that build stops
  * carrying Supabase secrets.
  */
+import type { PieceSize } from './pieceSize'
 import { lessonFrom } from './loop'
 import { cleanLabel } from './selling'
 import type { ClientShelfRow, SettleInput } from './data.types'
@@ -3953,6 +3954,24 @@ function parseNotes(raw: string | null): string[] {
 }
 
 /** See data.local.ts's sliceFileContent. */
+export async function sectionSizes(shopId: string, jobId: string): Promise<Record<string, PieceSize[] | null>> {
+  const { data, error } = await supabase
+    .from('slice_sections')
+    .select('id, sizes, slice_imports!inner ( shop_id, job_id )')
+    .eq('slice_imports.shop_id', shopId)
+    .eq('slice_imports.job_id', jobId)
+  if (error) throw error
+  return Object.fromEntries(((data ?? []) as any[]).map((r) => [r.id, r.sizes == null ? null : (JSON.parse(r.sizes) as PieceSize[])]))
+}
+
+/** Row-level security keeps this to the shop's own plates. */
+export async function saveSectionSizes(_shopId: string, sizes: Record<string, PieceSize[]>): Promise<void> {
+  for (const [id, s] of Object.entries(sizes)) {
+    const { error } = await supabase.from('slice_sections').update({ sizes: JSON.stringify(s) }).eq('id', id)
+    if (error) throw error
+  }
+}
+
 export async function sliceFileContent(
   shopId: string,
   importId: string,

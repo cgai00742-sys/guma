@@ -814,6 +814,9 @@ function listedObjects(printer: Record<string, string> | undefined): { name: str
   }
 }
 
+/** Whether a file of this kind says how big its objects are. */
+export const givesOutlines = (fileName: string) => /\.bgcode$/i.test(fileName)
+
 /**
  * How big each object on the plate is, by its label. A label holds each
  * different size once: two cylinders of one name can be different lengths.
@@ -821,7 +824,7 @@ function listedObjects(printer: Record<string, string> | undefined): { name: str
  */
 export async function pieceSizes(fileName: string, bytes: Uint8Array): Promise<Map<string, PieceSize[]>> {
   const out = new Map<string, PieceSize[]>()
-  if (!/\.bgcode$/i.test(fileName)) return out
+  if (!givesOutlines(fileName)) return out
   for (const o of listedObjects((await bgcodeMeta(bytes))[3])) {
     const size = sizeOfOutline(o.polygon)
     if (!size) continue

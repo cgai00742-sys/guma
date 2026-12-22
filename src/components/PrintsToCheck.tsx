@@ -27,8 +27,8 @@ import { placeOf } from '../lib/data.types'
 import { startProject, type StartInput } from '../lib/startProject'
 import { plateName, withGuesses, wrongScale, type GuessedRow } from '../lib/plateName'
 import { approveInbox, measureKeptFiles, notReady, objectCalls } from '../lib/printInbox'
-import { sizeWords } from '../lib/pieceSize'
 import { Flash, useFlash } from './Saving'
+import { SizeNote } from './PieceSizes'
 import { PrintPictures } from './PrintPhotos'
 
 const REASONS = ['Quality', 'Adhesion', 'Warping', 'Layer shift', 'Spaghetti', 'Stringing', 'Cancelled', 'Test print']
@@ -685,18 +685,13 @@ function InboxCard({
         {calls.length === 0 && <div className="hint">Guma has no copy of the file, so it cannot list the objects.</div>}
         {calls.map((c) => {
           const o = row.objects?.find((x) => x.label === c.label)
-          const size = sizeWords(o?.sizes)
           const odd = row.oddSizes[c.label]
           return (
             <div key={c.label} className={`objrow ${c.call === 'failed' ? 'failed' : ''}`.trim()}>
               <span style={{ flex: 1 }}>
                 {c.label}
                 {o && o.qty > 1 ? ` ×${o.qty}` : ''}
-                {size && (
-                  <span className="pmeta" style={{ marginLeft: 8, whiteSpace: 'nowrap' }} title={`Measured from the print file, corner to corner${o!.sizes!.length === 1 ? `. Fits a ${o!.sizes![0].long} × ${o!.sizes![0].short} mm rectangle` : ''}.`}>
-                    {size}
-                  </span>
-                )}
+                <SizeNote sizes={o?.sizes} />
                 {odd && (
                   <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--warn)' }}>
                     measures {odd}
