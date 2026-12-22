@@ -634,6 +634,25 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     expect(await k.local.listInbox(k.ctx.shop.id, 'new')).toHaveLength(0)
   })
 
+  it('approves a print stopped in seconds that only primed the nozzle, as a note (CG, 21 Dec)', async () => {
+    const k = await setup()
+    const { approveInbox } = await import('../printInbox')
+    const jobId = await k.local.createInHouseJob(k.ctx.shop.id, { title: 'Hawaii Set', brief: '', seriesId: null, neededBy: null })
+    // Job 196: stopped after 28 seconds, 0.2 g measured. Both round to nothing.
+    const a = await k.call('guma_inbox_add_print', { file_path: SAMPLE, source_ref: 'connect:h:196', ended_at: '2026-12-09T13:21:55-10:00', state: 'stopped', minutes: 0, spools: [{ name: 'PLA', grams: 0.2 }] })
+    const [ra] = (await k.local.listInbox(k.ctx.shop.id)).filter((r) => r.id === a.inbox_id)
+    const allFailed = Object.fromEntries((ra.objects ?? []).map((o) => [o.label, 'failed' as const]))
+    await k.local.decideInbox(k.ctx.shop.id, a.inbox_id, { jobId, inspected: true, objects: allFailed, reason: 'Cancelled' })
+
+    const res = await approveInbox(k.ctx, k.local, [a.inbox_id])
+    expect(res[0]).toMatchObject({ ok: true, runId: null })
+    const d = await k.local.loadProjectDetail(k.ctx.shop.id, jobId)
+    expect(d.runs).toHaveLength(0)
+    // The note says what the printer measured rather than "no filament".
+    expect(d.events.some((e) => /Cancelled\)\. .*0\.2 g of filament/.test(e.body ?? ''))).toBe(true)
+    expect(await k.local.listInbox(k.ctx.shop.id, 'new')).toHaveLength(0)
+  })
+
   it('asks which machine ran a print sliced for a printer the shop does not have, and the plate remembers it (CG, 6 Dec)', async () => {
     const k = await setup()
     const { approveInbox } = await import('../printInbox')
