@@ -2402,7 +2402,7 @@ export async function addPart(
     job_id: jobId,
     kind: 'status',
     to_status: 'pending',
-    note: input.reason?.trim() ? `Added after checking: ${input.reason.trim()}` : 'Added to the build sheet',
+    note: input.reason?.trim() ? `Added after checking: ${input.reason.trim()}` : 'Added to the parts list',
     actor_id: actorId,
   })
   if (evErr) throw evErr

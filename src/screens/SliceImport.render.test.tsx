@@ -254,7 +254,7 @@ describe('importing a sliced file from the project screen', () => {
     expect(material.selectedOptions[0].textContent).toMatch(/PETG black/)
   })
 
-  it('writes the build sheet when confirmed, and nothing before', async () => {
+  it('writes the parts list when confirmed, and nothing before', async () => {
     const { ctx, jobId } = await seedShop()
     const user = userEvent.setup()
     await renderProject(jobId, ctx)
@@ -618,7 +618,7 @@ describe('the file itself, kept', () => {
   })
 })
 
-describe('removing a plate makes the build sheet match (CG, 23 Oct)', () => {
+describe('removing a plate makes the parts list match (CG, 23 Oct)', () => {
   it('by default undoes its print, puts the filament back, and takes off the parts only it made', async () => {
     const { ctx, jobId, data } = await seedShop()
     const user = userEvent.setup()
@@ -636,7 +636,7 @@ describe('removing a plate makes the build sheet match (CG, 23 Oct)', () => {
     expect(before.on_hand).toBeLessThan(1000)
 
     await user.click(screen.getByRole('button', { name: /remove the file/i }))
-    expect(await screen.findByText(/comes off the build sheet/i)).toBeDefined()
+    expect(await screen.findByText(/comes off the parts list/i)).toBeDefined()
     await user.click(screen.getByRole('button', { name: /remove it/i }))
 
     await waitFor(() => expect(currentDb.sqlite.prepare('select count(*) as n from slice_imports').get()).toEqual({ n: 0 }))
@@ -716,7 +716,7 @@ describe('a plate is one print, and the whole plate comes off it', () => {
     // Removing that print from What it took offers -- ticked -- to put the copies back.
     await user.click(await screen.findByRole('button', { name: /remove the print of/i }))
     const dlg = await screen.findByRole('alertdialog', { name: /remove this print/i })
-    expect(within(dlg).getByText(/marked \d+ cop(y|ies) failed on the build sheet/)).toBeDefined()
+    expect(within(dlg).getByText(/marked \d+ cop(y|ies) failed on the parts list/)).toBeDefined()
     await user.click(within(dlg).getByRole('button', { name: /remove it/i }))
     await waitFor(() => {
       const n = currentDb.sqlite.prepare("select count(*) as n from job_parts where status = 'pending'").get() as { n: number }
@@ -1019,7 +1019,7 @@ describe('moving a project backwards', () => {
     const user = userEvent.setup()
     await renderProject(jobId, ctx)
 
-    await user.click(await screen.findAllByRole('button', { name: /move back a stage/i }).then((b) => b[0]))
+    await user.click(await screen.findAllByRole('button', { name: /^move back…/i }).then((b) => b[0]))
     // Every earlier stage can be chosen, the nearest first-selected.
     const to = screen.getByLabelText(/^move back to$/i) as HTMLSelectElement
     expect(to.value).toBe('review')
@@ -1307,7 +1307,7 @@ describe('a print recorded as clean that had stopped part way (CG, 14 Oct)', () 
     { min: 985, pct: 100, grams: 354.92, z: 40.315 },
   ]
 
-  it('the plate says it disagrees with the build sheet, and the print is corrected in place', async () => {
+  it('the plate says it disagrees with the parts list, and the print is corrected in place', async () => {
     const { ctx, jobId, data } = await seedShop()
     const d = data as any
     for (const to of ['approval', 'design', 'scheduled', 'building'] as const) await d.updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, to)
@@ -1759,7 +1759,7 @@ describe('a plate removed before 23 Oct left prints that still mark parts (CG, 2
     await user.upload(screen.getByLabelText(/import sliced files/i), new File([HULL], 'Hull_0.4n_0.2mm_PETG_XL_1h.gcode'))
     const box0 = await screen.findByRole('checkbox', { name: /already printed/i })
     if ((box0 as HTMLInputElement).checked) await user.click(box0)
-    await user.click(await screen.findByRole('button', { name: /add .*to the build sheet|add 1 section/i }))
+    await user.click(await screen.findByRole('button', { name: /add .*to the parts list|add 1 section/i }))
 
     const note = await screen.findByRole('note', { name: /parts with no plate/i })
     expect(note.textContent).toMatch(/Buoy shell: 2 of 2 marked — 2 by the print of .*which has no plate/)
@@ -1850,7 +1850,7 @@ describe('a plate stopped part way asks what came off OK (CG, 24 Oct)', () => {
     await user.type(mins[0], '30')
     await user.type(screen.getByLabelText(/the failed print weighs/i), '20')
     await answerToday(user)
-    await user.click([...document.querySelectorAll('button')].find((b) => /build sheet and record/i.test(b.textContent ?? ''))!)
+    await user.click([...document.querySelectorAll('button')].find((b) => /parts list and record/i.test(b.textContent ?? ''))!)
     await waitFor(() => expect(currentDb.sqlite.prepare('select count(*) n from print_runs').get()).toEqual({ n: 1 }))
     expect(byLabel()).toEqual({ 'Buoy shell': '["reprint","reprint"]', Cap: '["printed"]' })
   })
@@ -1910,7 +1910,7 @@ describe('a failed copy gets filled by the next good print of the same piece (CG
     expect(await screen.findByText(/Fills 1 failed copy of Cap when it comes off clean/)).toBeDefined()
     expect((screen.getByLabelText(/where cap goes/i) as HTMLSelectElement).value).toMatch(/^part:/)
     await answerToday(user)
-    await user.click([...document.querySelectorAll('button')].find((b) => /build sheet and record/i.test(b.textContent ?? ''))!)
+    await user.click([...document.querySelectorAll('button')].find((b) => /parts list and record/i.test(b.textContent ?? ''))!)
     await waitFor(() => expect(capStates()).toBe('["printed"]'))
     expect(currentDb.sqlite.prepare("select count(*) n from job_parts where label like 'Cap%'").get()).toEqual({ n: 1 })
   })
@@ -1921,7 +1921,7 @@ describe('a failed copy gets filled by the next good print of the same piece (CG
     // Filed as a new part on purpose.
     await user.selectOptions(await screen.findByLabelText(/where cap goes/i), 'new')
     await answerToday(user)
-    await user.click([...document.querySelectorAll('button')].find((b) => /build sheet and record/i.test(b.textContent ?? ''))!)
+    await user.click([...document.querySelectorAll('button')].find((b) => /parts list and record/i.test(b.textContent ?? ''))!)
     await waitFor(() => expect(currentDb.sqlite.prepare("select count(*) n from job_parts where label like 'Cap%'").get()).toEqual({ n: 2 }))
     expect(capStates()).toBe('["reprint"]')
     // Open Cap's copies and fill the failed one from that plate.
@@ -1942,7 +1942,7 @@ describe('the 5 you need survive the plate, and the next files fill them (CG, 26
 ; printer_model = XL
 `
   const cap = () => currentDb.sqlite.prepare("select qty, copy_states from job_parts where label = 'Cap'").get() as { qty: number; copy_states: string | null }
-  const record = () => [...document.querySelectorAll('button')].find((b) => /build sheet and record/i.test(b.textContent ?? ''))!
+  const record = () => [...document.querySelectorAll('button')].find((b) => /parts list and record/i.test(b.textContent ?? ''))!
 
   it('keeps Cap at 5 when its plate goes, then a failed file marks 1 of 5 and a good one fills it', async () => {
     const { ctx, jobId } = await seedShop()
@@ -2070,7 +2070,7 @@ describe('a stopped plate with several of the same piece, some good (CG, 27 Oct)
     const mins = [...document.querySelectorAll('input')].filter((i) => /minutes/i.test(i.getAttribute('aria-label') ?? ''))
     await user.type(mins[0], '20')
     await user.type(screen.getByLabelText(/the failed print weighs/i), '10')
-    await user.click([...document.querySelectorAll('button')].find((b) => /build sheet and record/i.test(b.textContent ?? ''))!)
+    await user.click([...document.querySelectorAll('button')].find((b) => /parts list and record/i.test(b.textContent ?? ''))!)
     await waitFor(() =>
       expect(currentDb.sqlite.prepare("select qty, copy_states from job_parts where label = 'Diagonal'").get()).toEqual({
         qty: 5,
@@ -2365,5 +2365,67 @@ describe('a set goes on the Shelf in one step (Chach, 22 Dec 2026)', () => {
     const all = currentDb.sqlite.prepare('select sum(unit_cost) as c from made_items').get() as { c: number }
     expect(product.batches.reduce((t, x) => t + Number(x.unit_cost), 0)).toBeCloseTo(all.c, 4)
     expect(currentDb.sqlite.prepare("select count(*) as n from made_items where status = 'made'").get()).toEqual({ n: 0 })
+  })
+})
+
+describe('a client project, walked down its page from Intake to Delivered (Chach, 22 Dec 2026)', () => {
+  it('ends every stage on one button, off until its checks are done, each reason leading somewhere', { timeout: 60000 }, async () => {
+    const { ctx, jobId, data } = await seedShop()
+    const sql = (q: string) => currentDb.sqlite.exec(q)
+    sql(`update jobs set phase = 'intake' where id = '${jobId}'`)
+    const me = ctx.profile.id
+    const tick = (phase: string, key: string, note: string | null = null) =>
+      data.setGateItem(ctx.shop.id, jobId, me, phase as never, key, true, note)
+    const stages: [string, string, () => Promise<unknown>][] = [
+      ['intake', 'Client approval', () =>
+        data.updateProjectFields(ctx.shop.id, jobId, { brief: 'Three markers for the reef, yellow.', poc: 'Lani', neededBy: '2099-01-15' } as never, me)],
+      ['approval', 'Design', async () => {
+        sql("update quotes set status = 'accepted', total = 120, deposit_due = 0")
+        await tick('approval', 'accepted', 'Email')
+        await data.updateProjectFields(ctx.shop.id, jobId, { windowLocked: true } as never, me)
+      }],
+      ['design', 'Scheduled', async () => { await tick('design', 'model'); await tick('design', 'signoff', 'Email') }],
+      ['scheduled', 'In build', async () => {
+        await data.updateProjectFields(ctx.shop.id, jobId, { printerId: ctx.printers[0].id } as never, me)
+        await data.skipGateItem(jobId, me, 'scheduled', 'material', 'Material', 'Spool on its way')
+      }],
+      ['building', 'Review', async () => {
+        await tick('building', 'started')
+        await tick('building', 'failures', 'None')
+        await data.recordPrintRun(ctx.shop.id, jobId, me, {
+          printerId: ctx.printers[0].id, materialId: ctx.materials[0].id, hours: 3, unitsUsed: 90,
+          outcome: 'success', failureReason: null, note: null, startedAt: null,
+        })
+      }],
+      ['review', 'Delivered', async () => {
+        for (const k of ['qc', 'finishing', 'photos']) await tick('review', k)
+        await tick('review', 'hours', 'As quoted')
+        await data.updateProjectFields(ctx.shop.id, jobId, { deliveryOn: '2026-12-22', deliveryHow: 'Post' } as never, me)
+        // Everything but the lesson is not enough.
+        cleanup()
+        await renderProject(jobId, ctx)
+        expect((await screen.findByRole('button', { name: /^move to delivered/i }) as HTMLButtonElement).disabled).toBe(true)
+        await tick('review', 'learned', 'Print them flat')
+      }],
+    ]
+    const user = userEvent.setup()
+    for (const [phase, next, work] of stages) {
+      cleanup()
+      await renderProject(jobId, ctx)
+      const name = new RegExp(`^move to ${next}`, 'i')
+      const go = () => screen.getByRole('button', { name }) as HTMLButtonElement
+      await waitFor(() => expect(go().disabled, phase).toBe(true))
+      expect(screen.getByRole('status', { name: /what is next/i }).textContent).toMatch(new RegExp(`left before ${next}`))
+      for (const li of document.querySelectorAll('.blockbar li')) expect(li.textContent, phase).toMatch(/Go to|tick it below/)
+      expect(screen.queryAllByRole('button', { name: /^move back…/i })).toHaveLength(phase === 'intake' ? 0 : 1)
+      await work()
+      cleanup()
+      await renderProject(jobId, ctx)
+      await waitFor(() => expect(go().disabled, phase).toBe(false))
+      await user.click(go())
+      await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull())
+    }
+    expect(currentDb.sqlite.prepare('select phase from jobs where id = ?').get(jobId)).toEqual({ phase: 'delivered' })
+    expect(screen.getByRole('status', { name: /what is next/i }).textContent).toMatch(/not settled yet.*still owed/)
   })
 })

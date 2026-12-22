@@ -114,7 +114,7 @@ describe('the parts on a plate (CG, 25 Nov)', () => {
 
 describe('what one print of a plate made (Chach, 21 Dec 2026)', () => {
   const sections = [sec('A'), sec('B', 2)]
-  it('reads the marks a print left on the build sheet: lost, came off, failed when checked', () => {
+  it('reads the marks a print left on the parts list: lost, came off, failed when checked', () => {
     const parts = [
       part('A', 1, ['printed'], [ev('bad', [1], '2026-12-15T01:00', 'reprint'), ev('good', [1], '2026-12-15T02:00')]),
       part('B', 2, ['reprint', 'printed'], [ev('bad', [1, 2], '2026-12-15T01:00', 'reprint'), ev('good', [1, 2], '2026-12-15T02:00'), ev('good', [1], '2026-12-16T01:00', 'reprint')]),

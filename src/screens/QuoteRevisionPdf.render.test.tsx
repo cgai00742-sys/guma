@@ -214,7 +214,7 @@ describe('saving a revision as a PDF (CG, 8 Oct: blank white screen)', () => {
   })
 })
 
-describe('changing copies on the build sheet reprices the project (CG, 8 Oct)', () => {
+describe('changing copies on the parts list reprices the project (CG, 8 Oct)', () => {
   it('shows the new price at once, and the revision starts from the sheet', async () => {
     const { ctx, data } = await freshShop()
     const user = userEvent.setup()
@@ -264,7 +264,7 @@ describe('changing copies on the build sheet reprices the project (CG, 8 Oct)', 
     expect(shown).toMatch(/\+\$/)
     // The table under it moved with it: a Build sheet column, and what
     // they pay matches the headline less tax.
-    expect(screen.getByRole('columnheader', { name: 'Build sheet' })).toBeDefined()
+    expect(screen.getByRole('columnheader', { name: 'Parts list' })).toBeDefined()
     expect(document.querySelector('[data-fold="estimate"]')!.textContent).toMatch(/Estimated margin/)
     // Said both ways (CG, 23 Nov): what it paid you all in = your hours + what is on top.
     const split = screen.getByTestId('hours-split').textContent ?? ''
@@ -275,7 +275,7 @@ describe('changing copies on the build sheet reprices the project (CG, 8 Oct)', 
     await user.click(screen.getByRole('link', { name: /revise the quote to match/i }))
     await screen.findByTestId('from-sheet')
     const sheetCopies = before.reduce((a, p) => a + p.qty, 0) + 4
-    expect(screen.getByTestId('from-sheet').textContent).toMatch(new RegExp(`build sheet: ${sheetCopies}`))
+    expect(screen.getByTestId('from-sheet').textContent).toMatch(new RegExp(`parts list: ${sheetCopies}`))
     await user.click(screen.getByRole('button', { name: /^save revision as pdf$/i }))
     await waitFor(() => expect(currentDb.sqlite.prepare('select count(*) as n from quotes').get()).toEqual({ n: 2 }))
     const v2 = currentDb.sqlite.prepare('select total from quotes where version = 2').get() as { total: number }

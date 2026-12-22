@@ -250,7 +250,7 @@ describe('several parts to fewer copies at once (CG, 12 Oct)', () => {
   })
 })
 
-describe('the build sheet, the plates and What it took, linked (CG, 13 Oct)', () => {
+describe('the parts list, the plates and What it took, linked (CG, 13 Oct)', () => {
   const plateFile = (fileName: string, label: string, qty = 1) => ({
     fileName,
     kind: 'gcode' as const,

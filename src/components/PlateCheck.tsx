@@ -662,7 +662,7 @@ export function PlateCheck({
                   {size}
                   <span className="pmeta" style={{ marginLeft: 8 }}>
                     {/* Your own work has no build sheet on the page to be counted on. */}
-                    {[note || 'came off', kind === 'inhouse' ? '' : `the build sheet counts the one from ${r.where ?? 'another print'}`].filter(Boolean).join(' · ')}
+                    {[note || 'came off', kind === 'inhouse' ? '' : `the parts list counts the one from ${r.where ?? 'another print'}`].filter(Boolean).join(' · ')}
                   </span>
                 </span>
                 {good && canFail && onFailPiece && (

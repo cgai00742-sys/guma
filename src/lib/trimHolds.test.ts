@@ -3,7 +3,7 @@ import { trimHolds } from './scheduleCheck'
 
 const line = (materialId: string, needWithFailures: number) => ({ materialId, name: materialId.toUpperCase(), unit: 'g' as const, needWithFailures })
 
-describe('the hold after the build sheet needs less (CG, 12 Oct)', () => {
+describe('the hold after the parts list needs less (CG, 12 Oct)', () => {
   it('comes down to the new need, and says how much went back', () => {
     expect(trimHolds([line('pla', 560)], [{ materialId: 'pla', held: 700 }])).toEqual({
       holds: [{ materialId: 'pla', units: 560 }],

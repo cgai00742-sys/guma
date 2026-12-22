@@ -719,7 +719,7 @@ function InboxCard({
 
       {!decided && asked && failed.length > 0 && (
         <div className="fld" style={{ marginTop: 8 }}>
-          <label>Why it failed — it goes back on the build sheet to reprint</label>
+          <label>Why it failed — it goes back on the parts list to reprint</label>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
             {REASONS.map((r) => (
               <button key={r} type="button" className={`chip ${d.reason === r ? 'on' : ''}`} onClick={() => onDecide({ reason: r })}>

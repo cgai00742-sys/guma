@@ -8,7 +8,7 @@ const line = (materialId: string | null, qty: number, unitsPerPart: number) => (
 })
 
 describe('material on hand for Scheduled (CG, 8 Oct)', () => {
-  it('adds the build sheet up per spool, failures included, against what is on the shelf', () => {
+  it('adds the parts list up per spool, failures included, against what is on the shelf', () => {
     const c = materialCheck([line('pla', 5, 127), line('petg', 5, 24)], null, [pla, petg], 10)
     expect(c.lines.map((l) => [l.name, l.need, l.needWithFailures, l.ok])).toEqual([
       ['PLA Black', 635, 699, true],

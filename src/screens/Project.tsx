@@ -635,7 +635,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     money: mm === 'price' ? 'The quote' : mm === 'approve' ? 'Quote and deposit' : 'Money',
     window: 'Delivery window',
     machine: 'Machine and material',
-    build: mine ? 'Plates and prints' : 'Build sheet',
+    build: 'Plates and prints',
     estimate: 'Estimated build',
     took: 'What it actually took',
     handover: 'Handover',
@@ -687,6 +687,12 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     const n = inRecord ? 0 : left.filter((i) => homeOf(i)[0] === sec).length
     return n === 0 ? null : <span className="todo-chip">{n} to do</span>
   }
+  // Asked once it is made, not before (Chach, 22 Dec 2026), and kept as the
+  // answer to that check. Units on the Shelf say yes by themselves; a tick
+  // from before the question meant nothing to sell.
+  const saleGate = detail.gates.review?.made
+  const sale: Sale =
+    facts.unitsMade > 0 || saleGate?.note === FOR_SALE ? 'yes' : saleGate?.checked ? 'no' : detail.phase === 'design' ? 'later' : 'ask'
   const sectionView: Record<Section, (inRecord: boolean) => React.ReactNode> = {
     brief: (inRecord) => (
       <>
@@ -1129,9 +1135,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
             {mine
               ? `${detail.slices.length} file${detail.slices.length === 1 ? '' : 's'} · ${detail.runs.length} print${detail.runs.length === 1 ? '' : 's'} recorded`
               : detail.parts.length === 0
-              ? mine
-                ? 'nothing on it yet'
-                : 'not used on this project'
+              ? 'nothing on it yet'
               : // Checking is Made's job; while working, printed is the count that moves.
                 (mine && detail.phase === 'design'
                   ? (() => {
@@ -1338,7 +1342,11 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           open={fold.isOpen('made-items')}
           onToggle={(o) => fold.set('made-items', o)}
           left={leftIn('made')}
-          checks={checksIn('made')}
+          skipped={detail.gates.review?.made?.skipped ? checksIn('made') : null}
+          sale={sale}
+          onSale={async (yes) => {
+            await setGateItem(ctx.shop.id, jobId, ctx.profile.id, 'review', 'made', !yes, yes ? FOR_SALE : NOT_FOR_SALE)
+          }}
         />
       )}
 
@@ -1478,7 +1486,25 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
             </button>
           )
         })}
+        {/* Beside the stages, as on your own work: going back needs a
+            reason, and the reason goes on the record. */}
+        {!isDraft && here > 0 && !backOpen && (
+          <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0, fontSize: 11 }} disabled={busy} onClick={() => setBackOpen(true)}>
+            move back…
+          </button>
+        )}
       </div>
+      )}
+      {!isDraft && !mine && here > 0 && backOpen && (
+        <MoveBack
+          stages={ladder.slice(0, here).map((p) => ({ value: p, label: label(p) }))}
+          busy={busy}
+          onCancel={() => setBackOpen(false)}
+          onMove={async (to, why) => {
+            await moveBack(to, why)
+            setBackOpen(false)
+          }}
+        />
       )}
 
       {/* Where it stands, in a line. The checks are in their sections and
@@ -1486,7 +1512,18 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
       {!isDraft && (
         <div style={{ marginTop: 8, fontSize: 13 }} role="status" aria-label="What is next">
           {liveGate.next === null ? (
-            mine ? 'Done. Archive it to take it off the board.' : null
+            mine || !unsettledMoney(facts, money) ? (
+              <>
+                <b>{label(detail.phase)}.</b> {facts.archivedAt ? 'Archived.' : 'Archive it to take it off the board.'}
+              </>
+            ) : (
+              <>
+                <b>{label(detail.phase)}, not settled yet.</b> {unsettledMoney(facts, money)}{' '}
+                <button type="button" className="linkbtn" style={{ width: 'auto', display: 'inline', marginTop: 0, fontSize: 12 }} onClick={() => goTo('money')}>
+                  Go to {secName.money} ↓
+                </button>
+              </>
+            )
           ) : left.length === 0 ? (
             <>
               <b>Ready for {label(liveGate.next)}.</b> The button is at the bottom of the page.
@@ -1498,30 +1535,6 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
               </b>{' '}
               {needed.length === 0 ? 'Tick them off at the bottom of the page.' : 'What needs you is open below.'}
             </>
-          )}
-        </div>
-      )}
-
-      {/* Moving backwards lives HERE, beside the stages, not inside the gate
-          section -- which is folded shut on a finished project, and is
-          exactly where CG never saw it. Voltage's rule: going back needs a
-          reason, and the reason goes on the record. */}
-      {!isDraft && !mine && here > 0 && (
-        <div style={{ marginTop: 8 }}>
-          {!backOpen ? (
-            <button type="button" className="btn sm" disabled={busy} onClick={() => setBackOpen(true)}>
-              ← Move back a stage
-            </button>
-          ) : (
-            <MoveBack
-              stages={ladder.slice(0, here).map((p) => ({ value: p, label: label(p) }))}
-              busy={busy}
-              onCancel={() => setBackOpen(false)}
-              onMove={async (to, why) => {
-                await moveBack(to, why)
-                setBackOpen(false)
-              }}
-            />
           )}
         </div>
       )}
@@ -1733,7 +1746,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
         <summary className="sechead">
           <h4>
             {label(shown)}
-            {gate.next ? (mine ? ` — ready for ${label(gate.next)}?` : ` — gate to ${label(gate.next)}`) : ''}
+            {gate.next ? ` — ready for ${label(gate.next)}?` : ''}
           </h4>
           <span className={`secstat ${gate.total === 0 ? '' : gate.blocked ? 'warn' : 'ok'}`}>
             {gate.total === 0 ? 'no gate' : `${gate.done} of ${gate.total} cleared`}
@@ -1843,7 +1856,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 title={gate.blocked ? gate.reason : undefined}
                 onClick={() => void advance()}
               >
-                {mine ? 'Move' : 'Advance'} to {label(gate.next)} →
+                Move to {label(gate.next)} →
               </button>
             )}
           </div>
@@ -1872,9 +1885,9 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           {mine
             ? facts.archivedAt
               ? 'Archived.'
-              : `In ${label(detail.phase)}. It keeps taking plates until you archive it.`
+              : `Phase: ${label(detail.phase)}. It keeps taking plates until you archive it.`
             : !isDraft
-              ? liveGate.reason
+              ? `Phase: ${label(detail.phase)}.`
               : 'A draft has no gate to clear — nothing is being tracked against it until it is taken in.'}
         </span>
         <span style={{ marginLeft: 'auto' }} />
@@ -1922,20 +1935,6 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           Back to projects
         </button>
         <DeleteProject detail={detail} busy={busy} onConfirm={destroy} />
-        {!isDraft && !mine && here > 0 && (
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            title="Something needs fixing? Open the earlier stage and say why."
-            onClick={() => {
-              setBackOpen(true)
-              window.scrollTo?.({ top: 0, behavior: 'smooth' })
-            }}
-          >
-            ← Back to {label(ladder[here - 1])}
-          </button>
-        )}
         {isDraft && (
           <button
             type="button"
@@ -2319,7 +2318,7 @@ function SortPick({
       >
         <option value="new">New part</option>
         {parts.length > 0 && (
-          <optgroup label="Already on the build sheet">
+          <optgroup label="Already on the parts list">
             {parts.map((p) => (
               <option key={p.id} value={`part:${p.id}`}>
                 {p.label}
@@ -2680,6 +2679,12 @@ function ShelfColorSplit({
  * at the sum of what is in it. Katana's pattern (a sub-assembly is also a
  * product), kept light.
  */
+const FOR_SALE = 'For sale'
+const NOT_FOR_SALE = 'Not for sale'
+/** Whether the shop's own work is for sale: answered, to be asked now, or
+ *  not asked yet because it is still being made. */
+type Sale = 'yes' | 'no' | 'ask' | 'later'
+
 function MadeItems({
   ctx,
   detail,
@@ -2689,7 +2694,9 @@ function MadeItems({
   open: shown,
   onToggle,
   left,
-  checks,
+  skipped,
+  sale,
+  onSale,
 }: {
   ctx: ShopContext
   detail: ProjectDetail
@@ -2698,9 +2705,12 @@ function MadeItems({
   setError: (m: string | null) => void
   open: boolean
   onToggle: (open: boolean) => void
-  /** How many checks are left here, for the heading; and the checks. */
+  /** How many checks are left here, for the heading. */
   left: React.ReactNode
-  checks: React.ReactNode
+  /** The sale check, when it was skipped with a reason. */
+  skipped: React.ReactNode
+  sale: Sale
+  onSale: (yes: boolean) => Promise<void>
 }) {
   const [items, setItems] = useState<MadeItemRow[] | null>(null)
   const [assemblies, setAssemblies] = useState<AssemblyRow[]>([])
@@ -2780,6 +2790,17 @@ function MadeItems({
   const placed = items.filter((i) => i.status === 'shelved' || i.status === 'kept')
   const open = assemblies.filter((a) => a.status === 'open')
   const done = assemblies.filter((a) => a.status === 'done')
+  const onShelf = detail.facts.unitsMade > 0
+  // An assembly already open is work under way: it stays in reach.
+  const selling = sale === 'yes' || sale === 'later' || open.length > 0
+  /** No: the pieces waiting are kept, and nothing else is asked. Yes: what
+   *  was kept comes back, ready for the Shelf. */
+  const answer = (yes: boolean) =>
+    act(async () => {
+      const ids = items.filter((i) => i.status === (yes ? 'kept' : 'made')).map((i) => i.id)
+      if (ids.length && (!yes || sale === 'no')) await placeItems(ctx.shop.id, detail.jobId, ids, { kind: yes ? 'back' : 'kept' })
+      await onSale(yes)
+    })
   const inAsm = (id: string) => items.filter((i) => i.assemblyId === id)
   const labels = [...new Set(items.map((i) => i.label))]
 
@@ -2787,6 +2808,8 @@ function MadeItems({
   const withItems = new Set(items.map((i) => i.runId))
   const older = detail.runs.filter((r) => !withItems.has(r.id) && r.sliceImportId && detail.slices.some((x) => x.id === r.sliceImportId))
   const oldBatches = products.flatMap((p) => p.batches.filter((b) => b.job_id === detail.jobId))
+  /** Nothing under the question yet, so no empty box either. */
+  const bare = !selling && !said && older.length === 0 && placed.length + done.length + failed.length === 0 && !(sale === 'no' && unplaced.length > 0)
 
   const pick = (ids: string[], on: boolean) =>
     setPicked((cur) => {
@@ -2815,12 +2838,42 @@ function MadeItems({
         <h4>Made</h4>
         {left}
         <span className="secstat">
+          {sale === 'no' ? 'not for sale · ' : ''}
           {unplaced.length} not placed yet · {placed.filter((i) => i.status === 'shelved').length} on the shelf
           {open.length ? ` · ${open.length} assembl${open.length === 1 ? 'y' : 'ies'} open` : ''}
         </span>
       </summary>
-      {checks}
-      <div className="pane" style={{ marginBottom: 0 }} role="region" aria-label="Made">
+      {skipped}
+      {sale !== 'later' && !skipped && (
+        <div className="gatebox" style={{ marginBottom: 8 }} role="group" aria-label="Is this for sale?">
+          <div className="btnrow" style={{ margin: 0, alignItems: 'center' }}>
+            <b style={{ fontSize: 13 }}>Is this for sale?</b>
+            {/* On the Shelf already: that is the answer. */}
+            {([true, false] as const).map((yes) => (
+              <button
+                key={String(yes)}
+                type="button"
+                className={`btn sm ${sale === (yes ? 'yes' : 'no') ? 'primary' : ''}`}
+                aria-pressed={sale === (yes ? 'yes' : 'no')}
+                disabled={busy || onShelf}
+                onClick={() => void answer(yes)}
+              >
+                {yes ? 'Yes' : 'No, a gift or for me'}
+              </button>
+            ))}
+          </div>
+          <div className="hint" style={{ marginBottom: 0 }}>
+            {sale === 'ask'
+              ? 'If not, that is all Guma asks. What it cost still counts either way.'
+              : sale === 'no'
+                ? 'Not for sale, so there is nothing to put on the Shelf. What it cost still counts. You can change this at any time.'
+                : onShelf
+                  ? 'It is on the Shelf.'
+                  : 'Pick the pieces below and send them to the Shelf.'}
+          </div>
+        </div>
+      )}
+      <div className={bare ? undefined : 'pane'} style={{ marginBottom: 0 }} role="region" aria-label="Made">
         {older.length > 0 && (
           <div className="attn warn" role="note" aria-label="Older prints" style={{ marginTop: 0, marginBottom: 10 }}>
             <span style={{ flex: 1 }}>
@@ -2863,6 +2916,19 @@ function MadeItems({
           </div>
         )}
 
+        {sale === 'no' && unplaced.length > 0 && (
+          <div className="btnrow" style={{ margin: 0, alignItems: 'center' }}>
+            <span style={{ fontSize: 12 }}>
+              {unplaced.length} new piece{unplaced.length === 1 ? '' : 's'} since you said it is not for sale.
+            </span>
+            <button type="button" className="btn sm" disabled={busy} onClick={() => void answer(false)}>
+              Keep {unplaced.length === 1 ? 'it' : 'them'} too
+            </button>
+          </div>
+        )}
+        {/* Selling, only for what is or may be for sale. */}
+        {selling && (
+          <>
         <div className="lbl">Not placed yet</div>
         {unplaced.length === 0 ? (
           <div className="hint" style={{ marginTop: 2 }}>
@@ -3333,8 +3399,11 @@ function MadeItems({
           </div>
         )}
 
+          </>
+        )}
+
         {(placed.length > 0 || done.length > 0 || failed.length > 0) && (
-          <details style={{ marginTop: 14 }}>
+          <details style={{ marginTop: selling ? 14 : 0 }}>
             <summary className="lbl" style={{ cursor: 'pointer' }}>
               Placed and failed — {placed.length + done.length} placed · {failed.length} failed
             </summary>
@@ -3883,7 +3952,7 @@ function SliceImport({
                     <th className="r">Copies</th>
                     <th className="r">Est. grams</th>
                     <th className="r">Est. time</th>
-                    <th style={{ width: '38%' }}>Goes on the build sheet as</th>
+                    <th style={{ width: '38%' }}>Goes on the parts list as</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -4102,9 +4171,9 @@ function SliceImport({
                 {block ??
                   (printedNow
                     ? p.howWent === 'success'
-                      ? `Add${pending.length > 1 ? ' this one' : ''} to the build sheet and record the print`
-                      : `Add${pending.length > 1 ? ' this one' : ''} to the build sheet and record where it stopped`
-                    : `Add ${read.totals.sections} section${read.totals.sections === 1 ? '' : 's'} to the build sheet`)}
+                      ? `Add${pending.length > 1 ? ' this one' : ''} to the parts list and record the print`
+                      : `Add${pending.length > 1 ? ' this one' : ''} to the parts list and record where it stopped`
+                    : `Add ${read.totals.sections} section${read.totals.sections === 1 ? '' : 's'} to the parts list`)}
               </button>
               <button type="button" className="btn sm" disabled={saving} onClick={() => discard(p.key)}>
                 Discard
@@ -4401,7 +4470,7 @@ function SliceRuns({
         said.push(
           `${sec.label}: ${was} → ${name}` +
             (res.moved ? ` (${res.moved} cop${res.moved === 1 ? 'y' : 'ies'} moved with it)` : '') +
-            (res.unplaced ? ` — ${res.unplaced} print${res.unplaced === 1 ? '' : 's'} could not mark a copy there: it has none left to mark; add a copy on the build sheet` : ''),
+            (res.unplaced ? ` — ${res.unplaced} print${res.unplaced === 1 ? '' : 's'} could not mark a copy there: it has none left to mark; add a copy on the parts list` : ''),
         )
       }
       // A part no plate prints any more may not be a part at all.
@@ -4411,7 +4480,7 @@ function SliceRuns({
       )
       for (const pid of orphans) {
         const p = detail.parts.find((x) => x.id === pid)
-        if (p) said.push(`${p.label} has no plate now — remove it on the build sheet if it is not a real part.`)
+        if (p) said.push(`${p.label} has no plate now — remove it on the parts list if it is not a real part.`)
       }
       setSorting(null)
       setSortDraft({})
@@ -4928,7 +4997,7 @@ function SliceRuns({
                       onChange={(e) => setMarkParts(e.target.checked)}
                     />
                     Mark the copies this plate was printing as failed — the reason goes with them, and
-                    each gets New file / Skip / Not printed on the build sheet
+                    each gets New file / Skip / Not printed on the parts list
                   </label>
                 )}
                 {!correcting && form.outcome === 'success' && pendingPartsOf(s.id).length > 0 && (
@@ -5173,7 +5242,7 @@ function SliceRuns({
                     )}
                     {plan.remove.length > 0 && (
                       <div style={{ marginTop: 8, fontSize: 12 }}>
-                        <b>Comes off the build sheet</b> — nothing else makes or marks{' '}
+                        <b>Comes off the parts list</b> — nothing else makes or marks{' '}
                         {plan.remove.length === 1 ? 'it' : 'them'}: {plan.remove.map((p) => p.label).join(', ')}
                       </div>
                     )}
@@ -5185,7 +5254,7 @@ function SliceRuns({
                     )}
                     {plan.keep.length > 0 && (
                       <div style={{ marginTop: 8, fontSize: 12 }} role="note" aria-label="Parts that stay">
-                        <b>Stays on the build sheet, and why</b>
+                        <b>Stays on the parts list, and why</b>
                         <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                           {plan.keep.map((p) => (
                             <li key={p.id}>
@@ -5599,7 +5668,7 @@ function Closeout({
             label="Parts"
             value={
               !detail.parts.length
-                ? 'no build sheet'
+                ? 'no parts list'
                 : // Passing is optional for your own work: what matters is
                   // what was made, not a check nobody asked for (CG, 13 Oct).
                   f.kind === 'inhouse' && f.partsPassed === 0
@@ -6276,7 +6345,7 @@ function BuildSheet({
                       setSaving(true)
                       try {
                         for (const p of stranded.clear)
-                          await deletePart(ctx.shop.id, p.id, ctx.profile.id, 'No plate behind it and nothing printed — cleared from the build sheet.')
+                          await deletePart(ctx.shop.id, p.id, ctx.profile.id, 'No plate behind it and nothing printed — cleared from the parts list.')
                         await onChanged()
                       } catch (e) {
                         setError(e instanceof Error ? e.message : String(e))
@@ -6583,7 +6652,7 @@ function BuildSheet({
                           ) : (
                           <>
                           <b>
-                            Remove “{p.label}” ×{p.qty} from the build sheet?
+                            Remove “{p.label}” ×{p.qty} from the parts list?
                           </b>
                           <div style={{ marginTop: 4, fontSize: 12 }}>
                             Its status history goes with it; the removal is recorded in Activity.
@@ -6850,7 +6919,7 @@ function BuildSheet({
           <>
           <div className="attn warn" data-testid="sheet-price-build" style={{ marginTop: 10 }}>
             <span>
-              <strong>The build sheet now prices at {money(pr.sheet)}</strong> — {pr.sheetCopies} copies against{' '}
+              <strong>The parts list now prices at {money(pr.sheet)}</strong> — {pr.sheetCopies} copies against{' '}
               {pr.quotedCopies} quoted at {money(pr.quoted)}
               {Math.abs(d) >= 0.005 ? ` (${d < 0 ? '−' : '+'}${money(Math.abs(d))})` : ''}.{' '}
               {detail.facts.quoteStatus === 'accepted'
@@ -8745,7 +8814,7 @@ function EstimatedBuild({
   const status = detail.facts.quoteStatus
   const loose = [
     ...sheet.unpriced.map((l) => `${l} (no sliced numbers)`),
-    ...sheet.quotedOnly.map((l) => `${l} (on the quote, not the build sheet)`),
+    ...sheet.quotedOnly.map((l) => `${l} (on the quote, not the parts list)`),
   ]
   const delta = (x: number, y: number) => {
     const d = Math.round((y - x) * 100) / 100
@@ -8758,12 +8827,12 @@ function EstimatedBuild({
       <div className={changed ? 'attn warn' : 'hint'} data-testid="sheet-price" style={{ marginTop: 0, marginBottom: 10 }}>
         {changed ? (
           <>
-            <strong>The build sheet now prices at {money(asBuilt.priced.total)}</strong> — {copies(sheet.sheetCopies)}{' '}
+            <strong>The parts list now prices at {money(asBuilt.priced.total)}</strong> — {copies(sheet.sheetCopies)}{' '}
             against {sheet.quotedCopies} quoted at {money(asQuoted.priced.total)} ({delta(asQuoted.priced.total, asBuilt.priced.total)}).
           </>
         ) : (
           <>
-            The build sheet matches the quote: {copies(sheet.sheetCopies)}, {money(asQuoted.priced.total)}.
+            The parts list matches the quote: {copies(sheet.sheetCopies)}, {money(asQuoted.priced.total)}.
           </>
         )}
         {sheet.added.length > 0 && <> New from their own files: {sheet.added.join(', ')}.</>}
@@ -8776,7 +8845,7 @@ function EstimatedBuild({
             <tr>
               <th>Cost to make it</th>
               <th className="r">{changed ? 'Quoted' : 'Estimate'}</th>
-              {changed && <th className="r">Build sheet</th>}
+              {changed && <th className="r">Parts list</th>}
               {changed && <th className="r">Difference</th>}
             </tr>
           </thead>
@@ -8789,9 +8858,9 @@ function EstimatedBuild({
                     <div style={{ color: 'var(--txt)' }}>{l.label}</div>
                     <div className="pmeta" style={{ whiteSpace: 'normal' }}>
                       {l.key === 'material'
-                        ? `${Math.round(asBuilt.priced.totalUnits).toLocaleString()}${unit} on the build sheet`
+                        ? `${Math.round(asBuilt.priced.totalUnits).toLocaleString()}${unit} on the parts list`
                         : l.key === 'machine' || l.key === 'wear'
-                          ? `${fmtHours(asBuilt.priced.machineHours)} of machine time on the build sheet`
+                          ? `${fmtHours(asBuilt.priced.machineHours)} of machine time on the parts list`
                           : 'Design and finishing, at the hours quoted'}
                     </div>
                   </td>
@@ -9035,7 +9104,7 @@ function MachineAndMaterial({
       <div style={{ overflowX: 'auto', marginTop: 12 }} data-testid="material-check">
         {m.lines.length === 0 ? (
           <div className="hint">
-            The build sheet has no grams to check against the shelf — tick the material item by hand once you
+            The parts list has no grams to check against the shelf — tick the material item by hand once you
             have looked.
           </div>
         ) : (
@@ -9152,7 +9221,7 @@ function MachineAndMaterial({
           </div>
         )}
         <div className="hint" style={{ marginTop: 6 }}>
-          From the build sheet&apos;s copies.{' '}
+          From the parts list&apos;s copies.{' '}
           {m.failurePct
             ? `Failures at the shop's own ${m.failurePct}% rate.`
             : 'No failure rate is set in Shop settings, so there is no allowance for failed prints in this.'}{' '}
@@ -9668,7 +9737,7 @@ function PrintLine({
               <input type="checkbox" checked={undoCopies} onChange={(e) => setUndoCopies(e.target.checked)} />
               <span>
                 It marked {n} cop{n === 1 ? 'y' : 'ies'} {r.outcome === 'success' ? 'printed' : 'failed'} on the
-                build sheet — {marked.map((m) => `${m.label} ${m.copies.map((c) => `#${c}`).join(', ')}`).join('; ')}.
+                parts list — {marked.map((m) => `${m.label} ${m.copies.map((c) => `#${c}`).join(', ')}`).join('; ')}.
                 Set {n === 1 ? 'it' : 'them'} back to not printed.
               </span>
             </label>
@@ -10038,10 +10107,10 @@ function CopiesBar({
           </ul>
           {price && priceMoves && (
             <div className="hint" style={{ marginTop: 6 }}>
-              The build sheet will price at <b>{money(price.sheet)}</b> against {money(price.quoted)} agreed (
+              The parts list will price at <b>{money(price.sheet)}</b> against {money(price.quoted)} agreed (
               {price.sheet < price.quoted ? '−' : '+'}
               {money(Math.abs(price.sheet - price.quoted))}). The agreed price stays until you revise the quote —
-              the link appears under the build sheet.
+              the link appears under the parts list.
             </div>
           )}
           {next?.release && (

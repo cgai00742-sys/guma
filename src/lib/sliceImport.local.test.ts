@@ -94,7 +94,7 @@ const BUOY: SliceImportInput = {
 }
 
 describe('importing a sliced file', () => {
-  it('fills in the build sheet, one part per object, with copy counts', async () => {
+  it('fills in the parts list, one part per object, with copy counts', async () => {
     const { importSlice } = await import('./data.local')
     const res = await importSlice(SHOP, JOB, ACTOR, BUOY)
     expect(res).toMatchObject({ partsAdded: 2, partsMatched: 0 })
@@ -295,7 +295,7 @@ describe('re-importing a fixed file for a reprint', () => {
 })
 
 describe('deleting an import', () => {
-  it('takes its sections with it and leaves the build sheet alone', async () => {
+  it('takes its sections with it and leaves the parts list alone', async () => {
     const { importSlice, listSliceImports, deleteSliceImport } = await import('./data.local')
     const { importId } = await importSlice(SHOP, JOB, ACTOR, BUOY)
     await deleteSliceImport(SHOP, importId)

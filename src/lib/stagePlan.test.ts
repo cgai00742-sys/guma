@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { canImport, canPrint, recordFor, stagesBehind, workFor } from './stagePlan'
+import { gatesFor, ladderFor } from './gates'
+import { canImport, canPrint, recordFor, sectionsFor, stagesBehind, workFor } from './stagePlan'
 
 describe('nothing printed, nothing logged, before In build (CG, 8 Oct)', () => {
   it('Design and Scheduled show an estimate, not what it took', () => {
     expect(workFor('design', 'client')).toEqual(['build', 'estimate'])
-    expect(workFor('scheduled', 'client')).toEqual(['machine', 'build', 'estimate'])
+    expect(workFor('scheduled', 'client')).toEqual(['machine', 'window', 'build', 'estimate'])
     expect(workFor('building', 'client')).toContain('took')
   })
 })
@@ -44,5 +45,14 @@ describe('each stage shows only what moves it forward', () => {
     }
     // Everything is on the one page, so nothing is filed away as history.
     expect(recordFor('design', 'review', 'inhouse')).toEqual([])
+  })
+})
+
+describe('checks and their sections', () => {
+  it('puts every check in a section that is on the page at that stage', () => {
+    for (const kind of ['client', 'inhouse'] as const)
+      for (const phase of ladderFor(kind))
+        for (const item of gatesFor(phase, kind))
+          for (const sec of sectionsFor(item.key, phase, kind)) expect(workFor(phase, kind), `${kind} ${phase} ${item.key}`).toContain(sec)
   })
 })

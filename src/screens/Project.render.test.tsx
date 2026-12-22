@@ -193,7 +193,7 @@ describe('a draft that has not been taken in', () => {
     await waitFor(() =>
       expect(screen.queryAllByRole('button', { name: /take it into intake/i })).toHaveLength(0),
     )
-    expect(screen.getAllByRole('button', { name: /advance to|^delivered$/i }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: /move to/i }).length).toBeGreaterThan(0)
   })
 })
 
@@ -678,7 +678,7 @@ describe('copies, not just parts (CG, 8 Oct: one test plate of five)', () => {
   })
 })
 
-describe('the build sheet at each stage', () => {
+describe('the parts list at each stage', () => {
   /** Two Voltage rules, checked on the rendered row rather than in the
    *  helper: the options narrow to the stage, and a reprint's reason is on
    *  the row where the person at the machine will read it. */

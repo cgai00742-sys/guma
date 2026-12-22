@@ -5,7 +5,7 @@ const part = (id: string, over: Partial<RemovalPart> = {}): RemovalPart => ({
   id, label: id, qty: 2, copyStates: ['pending', 'pending'], variants: [{ importId: 'plate', sectionQty: 2 }], history: [], ...over,
 })
 
-describe('removing a plate makes the build sheet match (CG, 23 Oct)', () => {
+describe('removing a plate makes the parts list match (CG, 23 Oct)', () => {
   it('takes off a part only this plate made, once its print is undone', () => {
     const p = part('Gahet', {
       copyStates: ['printed', 'pending'],

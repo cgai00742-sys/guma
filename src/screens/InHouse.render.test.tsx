@@ -268,6 +268,44 @@ describe('the project page for work nobody is paying for', () => {
     await screen.findByText(/Moved back from Made to Working\. Why: Moved by mistake/)
   })
 
+  it('asks if it is for sale once it is made: no is the end of it, and can be changed (Chach, 22 Dec 2026)', async () => {
+    const { ctx, data, jobId } = await started()
+    const c2 = await data.loadShopContext()
+    const run = await data.recordPrintRun(ctx.shop.id, jobId, ctx.profile.id, {
+      printerId: c2.printers[0].id, materialId: c2.materials[0].id, hours: 5, unitsUsed: 60,
+      outcome: 'success', failureReason: null, note: null, startedAt: null,
+    })
+    const runId = typeof run === 'string' ? run : ((await currentDb.select('select id from print_runs')) as { id: string }[])[0].id
+    await data.recordMadeItems(ctx.shop.id, jobId, runId, [{ sectionId: null, label: 'Hang', grams: 60, unitCost: 4 }] as never)
+    const user = userEvent.setup()
+    await renderProject(jobId, ctx)
+    await screen.findByRole('region', { name: /^made$/i })
+    // Not while it is still being made.
+    expect(screen.queryByRole('group', { name: /is this for sale/i })).toBeNull()
+    cleanup()
+
+    await data.updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, 'review')
+    await renderProject(jobId, ctx)
+    const ask = () => screen.findByRole('group', { name: /is this for sale/i })
+    const status = async () => ((await currentDb.select('select status from made_items')) as { status: string }[]).map((x) => x.status)
+    const go = () => screen.getByRole('button', { name: /^move to done/i }) as HTMLButtonElement
+    await ask()
+    await waitFor(() => expect(fold('made-items').open).toBe(true))
+    expect(go().disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /new assembly/i })).toBeNull()
+
+    await user.click(within(await ask()).getByRole('button', { name: /^no/i }))
+    await waitFor(() => expect(go().disabled).toBe(false))
+    expect(await status()).toEqual(['kept'])
+    expect(screen.queryByRole('button', { name: /new assembly/i })).toBeNull()
+
+    // A slip: yes brings the pieces back, ready for the Shelf.
+    await user.click(within(await ask()).getByRole('button', { name: /^yes$/i }))
+    await waitFor(() => expect(go().disabled).toBe(true))
+    expect(await status()).toEqual(['made'])
+    expect(screen.getByRole('button', { name: /new assembly/i })).toBeDefined()
+  })
+
   it('shows no money, no promised window and no handover', async () => {
     // Not "empty" — they do not apply. Showing them unfilled turns the page
     // into a list of things you have failed to do, which is the complaint

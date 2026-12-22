@@ -15,7 +15,7 @@ const part = (label: string, qty: number, variants: PartVariant[] = []): PartRow
   id: `p${++n}`, label, qty, status: 'pending', note: null, sort: n, history: [], variants, chosenSectionId: null, printedN: 0, passedN: 0, reprintN: 0, copyStates: [], spareN: 0,
 })
 
-describe('the build sheet, read back as quote lines (CG, 8 Oct)', () => {
+describe('the parts list, read back as quote lines (CG, 8 Oct)', () => {
   it('five of every part reprices every line at five copies', () => {
     const quoted = [line('Tachang Falina to Gahet'), line('Gahet (Instance 1)'), line('Gahet (Instance 2)')]
     const parts = quoted.map((q) => part(q.label, 5))
@@ -66,7 +66,7 @@ describe('the build sheet, read back as quote lines (CG, 8 Oct)', () => {
 describe('a quote started empty, with plates that arrived later (CG, 25 Nov: the 32" Anson model)', () => {
   const empty = { unitsPerPart: 0, printHrsPerPart: 0, printerId: 'xl', materialId: 'petg' }
 
-  it('prices the build sheet, a line per part from its own file, even with the same copies', () => {
+  it('prices the parts list, a line per part from its own file, even with the same copies', () => {
     const parts = [
       part('Outrigger cross-member', 1, [variant({ estGrams: 20.4, estMinutes: 38, sectionQty: 1, materialId: 'pla', importId: 'a' })]),
       part('Hull stern', 2, [variant({ estGrams: 100, estMinutes: 120, sectionQty: 2, materialId: 'wood', importId: 'b' })]),

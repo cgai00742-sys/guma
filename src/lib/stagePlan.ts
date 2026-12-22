@@ -37,7 +37,8 @@ const CLIENT_WORK: Record<JobPhase, Section[]> = {
   // In build (CG, 8 Oct): before then the cost is an estimate, and the
   // page says so rather than showing an empty "actual" column.
   design: ['build', 'estimate'],
-  scheduled: ['machine', 'build', 'estimate'],
+  // The date is here too: a slot that misses it is fixed by moving it.
+  scheduled: ['machine', 'window', 'build', 'estimate'],
   building: ['build', 'took'],
   review: ['build', 'took', 'handover', 'money'],
   delivered: ['closeout', 'money'],
@@ -106,7 +107,7 @@ const CLIENT_CHECKS: Partial<Record<JobPhase, Record<string, Section[]>>> = {
   intake: { brief: ['brief'], poc: ['brief'], needed_by: ['brief'], quote: ['money'] },
   approval: { sent: ['money'], accepted: ['money'], deposit: ['money'], window: ['window'] },
   design: { model: ['build'] },
-  scheduled: { printer: ['machine'], material: ['machine'], slot: ['machine'] },
+  scheduled: { printer: ['machine'], material: ['machine'], slot: ['window', 'machine'] },
   building: { started: ['build'], failures: ['build'], spend: ['took', 'build'] },
   review: { qc: ['build'], hours: ['took'], handover: ['handover'] },
 }

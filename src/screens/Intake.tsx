@@ -331,15 +331,15 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                   ? [`${sheet.added.length} parts priced from their sliced files`]
                   : sheet.added.map((l) => `${l} added from its sliced file`)),
                 ...sheet.unpriced.map((l) => `${l} has no sliced numbers -- add it by hand`),
-                ...sheet.quotedOnly.map((l) => `${l} is on the quote but not the build sheet`),
+                ...sheet.quotedOnly.map((l) => `${l} is on the quote but not the parts list`),
               ],
             })
             setWhy(
               (w) =>
                 w ||
                 (sheet.sheetCopies === sheet.quotedCopies
-                  ? `Priced from the sliced files on the build sheet (${sheet.sheetCopies} copies).`
-                  : `Build sheet is now ${sheet.sheetCopies} copies (quoted ${sheet.quotedCopies}).`),
+                  ? `Priced from the sliced files on the parts list (${sheet.sheetCopies} copies).`
+                  : `Parts list is now ${sheet.sheetCopies} copies (quoted ${sheet.quotedCopies}).`),
             )
           }
           setInput({
@@ -945,8 +945,8 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
           {fromSheet.sheet === 0 && fromSheet.quoted === 0
             ? 'From the project: '
             : fromSheet.sheet === fromSheet.quoted
-              ? 'Priced from the sliced files on the build sheet. '
-              : `Copies taken from the build sheet: ${fromSheet.sheet}, where the quote had ${fromSheet.quoted}. `}
+              ? 'Priced from the sliced files on the parts list. '
+              : `Copies taken from the parts list: ${fromSheet.sheet}, where the quote had ${fromSheet.quoted}. `}
           {fromSheet.notes.length > 0 && <>{fromSheet.notes.join('; ')}.</>}
         </div>
       )}
@@ -1482,7 +1482,7 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
           {inHouse && (
             <div className="hint" style={{ margin: 0 }}>
               Sliced files, parts and runs go on the project once it is started — drop the first plate
-              on its build sheet.
+              on its parts list.
             </div>
           )}
         </div>
