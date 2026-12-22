@@ -28,6 +28,7 @@ import { makeMoney } from '../lib/pricing'
 import { osCurrency, osLocale } from '../lib/locale'
 import { flagsFor } from '../lib/gates'
 import { planFor } from '../lib/setupPlan'
+import SetupNotice from '../components/SetupNotice'
 import { useWaitingPrints } from '../components/PrintsToCheck'
 import { unloggedLine, useSpoolFlags } from '../components/SpoolLog'
 import { listNumbers } from '../lib/spools'
@@ -110,23 +111,8 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
           without bringing it would have made "finish later" mean "forget
           about it", which is the opposite of the intent. */}
       {!setup.done && (
-        <div
-          className={setup.distorting.length > 0 ? 'attn crit' : 'notice'}
-          style={{ marginTop: 0, marginBottom: 14 }}
-        >
-          <span>
-            <b>
-              {setup.distorting.length > 0
-                ? 'Your numbers are not right yet.'
-                : `${Math.round(setup.completeness * 100)}% configured.`}
-            </b>{' '}
-            {setup.distorting.length > 0
-              ? setup.distorting[0].cost
-              : `Still to do: ${setup.remaining.map((x) => x.title.toLowerCase()).join(', ')}.`}{' '}
-            <Link to={setup.distorting[0]?.fix?.to ?? '/setup-guide'}>
-              {setup.distorting[0]?.fix?.label ?? (setup.distorting.length > 0 ? 'finish setting up' : 'carry on setting up')}
-            </Link>
-          </span>
+        <div style={{ marginBottom: 14 }}>
+          <SetupNotice plan={setup} />
         </div>
       )}
 

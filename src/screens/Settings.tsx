@@ -139,10 +139,26 @@ export default function Settings({ ctx, onSaved }: { ctx: ShopContext; onSaved: 
   const tab: Tab = (TABS as readonly string[]).includes(fromUrl ?? '') ? (fromUrl as Tab) : 'rates'
   const setTab = (next: Tab) => {
     const p = new URLSearchParams(params)
+    p.delete('field')
     if (next === 'rates') p.delete('tab')
     else p.set('tab', next)
     setParams(p, { replace: true })
   }
+  /**
+   * `field` puts you in one input, by its id: the setup notice names what
+   * is blank and links straight to it. Used once, then taken out of the
+   * URL, so a save that reloads the shop does not pull you back there.
+   */
+  const field = params.get('field')
+  useEffect(() => {
+    if (!field) return
+    const el = document.getElementById(field)
+    el?.scrollIntoView?.({ block: 'center' })
+    el?.focus()
+    const p = new URLSearchParams(params)
+    p.delete('field')
+    setParams(p, { replace: true })
+  }, [field, params, setParams])
   const card = ctx.rateCard
   // Currency comes from the shop record, not from the code.
   const { money } = useMemo(
@@ -759,6 +775,11 @@ function IdentityPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void 
     }
   }
 
+  // Same rule as the setup notice (setupPlan.ts): a shop that quotes needs
+  // one way to be reached. Calling both boxes "optional" here is why the
+  // notice could not be cleared by anybody who believed them.
+  const needsContact = shop.sell_branch !== 'selling' && !draft.email.trim() && !draft.phone.trim()
+
   const missing = [
     !draft.name.trim() && 'shop name',
     !draft.address.trim() && 'address',
@@ -827,11 +848,16 @@ function IdentityPane({ ctx, onSaved }: { ctx: ShopContext; onSaved: () => void 
         <div className="grid3" style={{ marginTop: 10 }}>
           <div className="fld">
             <label className="lbl" htmlFor="id-email">Email on quotes</label>
-            <input id="id-email" type="email" value={draft.email} onChange={str('email')} placeholder="optional" />
+            <input id="id-email" type="email" value={draft.email} onChange={str('email')} placeholder={needsContact ? 'email or phone needed' : 'optional'} />
+            {needsContact && (
+              <div className="hint" style={{ color: 'var(--warn)' }}>
+                Add this or a phone. Without one, quotes go out with no way to reply to them.
+              </div>
+            )}
           </div>
           <div className="fld">
             <label className="lbl" htmlFor="id-phone">Phone</label>
-            <input id="id-phone" value={draft.phone} onChange={str('phone')} placeholder="optional" />
+            <input id="id-phone" value={draft.phone} onChange={str('phone')} placeholder={needsContact ? 'email or phone needed' : 'optional'} />
           </div>
           <div className="fld">
             <label className="lbl" htmlFor="id-lic">Tax / business license no.</label>

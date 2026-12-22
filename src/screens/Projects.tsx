@@ -20,10 +20,11 @@
  * a preference that needs a settings screen to undo.
  */
 import { useMemo } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import Jobs from './Jobs'
 import Pipeline from './Pipeline'
 import { planFor } from '../lib/setupPlan'
+import SetupNotice from '../components/SetupNotice'
 import { PrintsToCheck } from '../components/PrintsToCheck'
 import type { ShopContext } from '../lib/data'
 
@@ -32,7 +33,6 @@ type View = 'board' | 'list'
 export default function Projects({ ctx }: { ctx: ShopContext }) {
   // Kept in the URL as well as in state, so a view can be linked to and
   // survives a reload — the same reason the project page is a page.
-  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   // Read from the URL on every render, not copied into state once: a link
   // to this same route (the board's "N drafts →" chip goes to
@@ -79,21 +79,7 @@ export default function Projects({ ctx }: { ctx: ShopContext }) {
 
   const banner = plan.done ? null : (
     <div className="wrap" style={{ paddingTop: 16, paddingBottom: 0 }}>
-      <div className={plan.distorting.length > 0 ? 'attn crit' : 'notice'} style={{ margin: 0 }}>
-        <span>
-          <b>
-            {plan.distorting.length > 0
-              ? 'Your numbers are not right yet.'
-              : `${Math.round(plan.completeness * 100)}% configured.`}
-          </b>{' '}
-          {plan.distorting.length > 0
-            ? plan.distorting[0].cost
-            : `Still to do: ${plan.remaining.map((s) => s.title.toLowerCase()).join(', ')}.`}{' '}
-          <button type="button" className="addnote" onClick={() => navigate(plan.distorting[0]?.fix?.to ?? '/setup-guide')}>
-            {plan.distorting[0]?.fix?.label ?? (plan.distorting.length > 0 ? 'finish setting up' : 'carry on setting up')}
-          </button>
-        </span>
-      </div>
+      <SetupNotice plan={plan} />
     </div>
   )
 

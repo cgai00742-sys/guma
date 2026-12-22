@@ -47,6 +47,7 @@ import {
   type Field,
   type Question,
 } from '../lib/wizard'
+import { planFor } from '../lib/setupPlan'
 import { makeMoney } from '../lib/pricing'
 import { currencySymbol, osCurrency, osLocale, regionOf } from '../lib/locale'
 import { powerRateFor, US_AVERAGE_CENTS } from '../lib/power'
@@ -423,23 +424,30 @@ export default function Wizard({
   const skipped = partOne().filter((x) => x.fields.some((f) => val(f.key).trim() === ''))
 
   if (finished) {
+    // What the notice on the dashboard still counts. Skipped optional
+    // questions land here, and "Setup is finished" over the top of a notice
+    // that says otherwise is the two halves of Guma disagreeing (CG, 21 Dec).
+    const left = allDone && ctx ? planFor({ ...ctx, materials: ctx.materials as never }).gaps : []
     const inPartTwo = list.some((x) => x.part === 2)
     return (
       <div className="wrap" style={{ paddingTop: 48, maxWidth: 560 }}>
         <div className="pane">
           <h2 style={{ marginBottom: 4 }}>
             {allDone
-              ? 'Setup is finished.'
+              ? left.length > 0
+                ? 'Almost finished.'
+                : 'Setup is finished.'
               : partOneDone(answers)
                 ? 'That is enough to start.'
                 : 'Picked up where you left it.'}
           </h2>
           <div style={{ fontSize: 13, lineHeight: '19px', color: 'var(--txt-2)', marginTop: 8 }}>
-            {allDone ? (
+            {left.length > 0 ? (
+              <>You skipped {left.length === 1 ? 'one thing' : `${left.length} things`}. Click to fill it in:</>
+            ) : allDone ? (
               <>
-                You have been through everything that applies to how you work. Anything you
-                skipped stays on the banner on your dashboard, and every answer can be changed
-                under Shop settings — nothing here is locked in.
+                You have been through everything that applies to how you work. Every answer can be
+                changed under Shop settings — nothing here is locked in.
               </>
             ) : partOneDone(answers) ? (
               <>
@@ -454,6 +462,28 @@ export default function Wizard({
               </>
             )}
           </div>
+          {left.length > 0 && (
+            <ul style={{ margin: '10px 0 0', paddingLeft: 18, fontSize: 13 }}>
+              {left.map((g) => (
+                <li key={g.label}>
+                  {/* A button, not a Link: leaving has to tell App too. */}
+                  <button
+                    type="button"
+                    className="addnote"
+                    style={{ fontSize: 13 }}
+                    onClick={() => {
+                      if (g.to !== '/setup-guide') return leave(g.to)
+                      setAt(Math.max(0, list.findIndex((x) => x.id === 'branch')))
+                      setAllDone(false)
+                      setFinished(false)
+                    }}
+                  >
+                    {g.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           {!partOneDone(answers) && (
             <div className="guide" style={{ marginTop: 12 }}>
               <div className="guide-g">

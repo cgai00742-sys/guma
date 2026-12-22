@@ -70,7 +70,7 @@ describe('a gap in a cost input is never reported as neutral', () => {
     const mats = section(s, 'materials')
     expect(mats.cost).toMatch(/^X9 has no cost, so anything printed in it reads as free/)
     expect(mats.cost).not.toMatch(/Old resin/)
-    expect(mats.fix).toEqual({ label: 'price or retire X9', to: '/settings?tab=materials' })
+    expect(mats.gaps).toEqual([{ label: 'price or retire X9', to: '/settings?tab=materials' }])
   })
 
   it('says unpriced hours are how a shop works a year for free', () => {
@@ -125,6 +125,32 @@ describe('what counts as a distortion', () => {
       materials: [material({ costPerUnit: 0 })],
     })
     expect(planFor(s).distorting.map((x) => x.id).sort()).toEqual(['materials', 'power'])
+  })
+})
+
+describe('naming what is left', () => {
+  it('says "add an email or phone", not "your shop", and links to the box (CG, 21 Dec)', () => {
+    const plan = planFor(complete({ shop: makeShop({ email: null, phone: null }) }))
+    expect(Math.round(plan.completeness * 100)).toBe(93)
+    expect(plan.gaps).toEqual([{ label: 'add an email or phone', to: '/settings?tab=identity&field=id-email' }])
+  })
+
+  it('is satisfied by either one', () => {
+    expect(planFor(complete({ shop: makeShop({ email: null }) })).done).toBe(true)
+    expect(planFor(complete({ shop: makeShop({ phone: null }) })).done).toBe(true)
+  })
+
+  it('has a named, linked gap for every blank, the ones making numbers wrong first', () => {
+    const plan = planFor({
+      shop: makeShop({ name: '', email: null, phone: null, currency: '', address: null, tax_label: '', electricity_rate_kwh: null, sell_branch: null }),
+      rateCard: makeRateCard({ design_hourly: 0, finishing_hourly: 0, minimum_order: 0, deposit_pct: 0, material_markup: 1 }),
+      printerRows: [printer({ id: 'p9', name: 'Bay 9', watts: null, wear_hourly: 0 })],
+      materials: [],
+    })
+    for (const s of plan.sections) expect(s.gaps.length).toBe(s.missing.length)
+    expect(plan.gaps.map((g) => g.label)).toContain('set power draw for Bay 9')
+    expect(plan.gaps.at(-1)?.label).toBe('say how you get paid')
+    expect(plan.gaps[0].label).toBe('choose your currency')
   })
 })
 

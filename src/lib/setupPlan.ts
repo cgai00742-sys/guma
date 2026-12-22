@@ -38,6 +38,13 @@ export type SectionId =
   | 'labour'
   | 'terms'
 
+/** One blank field, as something to do, and the link that opens it. */
+export interface Gap {
+  label: string
+  /** Settings tab plus `field`, the id of the input Settings puts you in. */
+  to: string
+}
+
 export interface Section {
   id: SectionId
   title: string
@@ -59,12 +66,12 @@ export interface Section {
    */
   distorts: boolean
   /**
-   * Where to fix it, once the shop is past first setup: the settings tab
-   * that holds the field. The wizard is for starting; sending a shop that
-   * finished it back through it read as "setup never saved" (CG, 25 Nov:
-   * "I have already set everything up").
+   * The same blanks as `missing`, each with where to fix it: the settings
+   * field itself. The wizard is for starting; sending a shop that finished
+   * it back through it read as "setup never saved" (CG, 25 Nov: "I have
+   * already set everything up").
    */
-  fix?: { label: string; to: string }
+  gaps: Gap[]
 }
 
 export interface SetupPlan {
@@ -75,6 +82,8 @@ export interface SetupPlan {
   remaining: Section[]
   /** The gaps actively making the shop's numbers wrong. */
   distorting: Section[]
+  /** Every blank field, the ones making numbers wrong first. */
+  gaps: Gap[]
   done: boolean
 }
 
@@ -82,6 +91,9 @@ const num = (v: unknown): number => {
   const n = Number(v ?? 0)
   return Number.isFinite(n) ? n : 0
 }
+
+const inSettings = (tab: string, field?: string): string =>
+  `/settings?tab=${tab}${field ? `&field=${encodeURIComponent(field)}` : ''}`
 
 const filled = (v: unknown): boolean => String(v ?? '').trim().length > 0
 
@@ -133,6 +145,11 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'What a client sees at the top of every quote.',
     status: statusOf(identityMissing, filled(shop.name)),
     missing: identityMissing,
+    gaps: identityMissing.map((m) =>
+      m === 'shop name'
+        ? { label: 'name your shop', to: inSettings('identity', 'id-name') }
+        : { label: 'add an email or phone', to: inSettings('identity', 'id-email') },
+    ),
     cost: identityMissing.includes('an email or phone')
       ? 'Quotes go out with no way to reply to them.'
       : null,
@@ -153,6 +170,13 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'Currency, page size, the name of your tax, and what power costs.',
     status: statusOf(placeMissing, filled(shop.currency)),
     missing: placeMissing,
+    gaps: placeMissing.map((m) =>
+      m === 'currency'
+        ? { label: 'choose your currency', to: inSettings('identity', 'id-cur') }
+        : m === 'address'
+          ? { label: 'add your address', to: inSettings('identity', 'id-addr') }
+          : { label: 'add your tax name and rate', to: inSettings('terms', 'tt-label') },
+    ),
     cost: placeMissing.includes('tax name and rate')
       ? 'Every quote total is missing its tax, so what you invoice will not match what you quoted.'
       : null,
@@ -167,6 +191,7 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'Whether machine time is priced at its real cost or at break-even.',
     status: powerMissing.length === 0 ? 'done' : 'missing',
     missing: powerMissing,
+    gaps: powerMissing.map(() => ({ label: 'set your electricity rate', to: inSettings('costs', 'c-kwh') })),
     cost:
       powerMissing.length > 0
         ? 'Guma refuses to guess, so it prices machine time at break-even and every margin you see is a floor rather than a figure.'
@@ -176,10 +201,18 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
 
   /* ---- the machines --------------------------------------------------- */
   const machineMissing: string[] = []
-  if (live.length === 0) machineMissing.push('at least one machine')
-  else {
-    if (live.some((p) => num(p.wear_hourly) <= 0)) machineMissing.push('wear per hour')
-    if (live.some((p) => p.watts == null)) machineMissing.push('power draw in watts')
+  const machineGaps: Gap[] = []
+  if (live.length === 0) {
+    machineMissing.push('at least one machine')
+    machineGaps.push({ label: 'add a machine', to: inSettings('machines') })
+  } else {
+    // Say which machine: "wear per hour" on a shop with six is a hunt.
+    const noWear = live.filter((p) => num(p.wear_hourly) <= 0)
+    const noWatts = live.filter((p) => p.watts == null)
+    if (noWear.length) machineMissing.push('wear per hour')
+    if (noWatts.length) machineMissing.push('power draw in watts')
+    for (const p of noWear) machineGaps.push({ label: `set wear per hour for ${p.name}`, to: inSettings('machines', `m-wear-${p.id}`) })
+    for (const p of noWatts) machineGaps.push({ label: `set power draw for ${p.name}`, to: inSettings('machines', `m-watts-${p.id}`) })
   }
   sections.push({
     id: 'machines',
@@ -187,6 +220,7 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'Machine time, wear, and the electricity each job actually burns.',
     status: statusOf(machineMissing, live.length > 0),
     missing: machineMissing,
+    gaps: machineGaps,
     cost:
       live.length === 0
         ? 'Nothing can be priced for machine time at all.'
@@ -212,6 +246,10 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'The material line on every quote, and what a failed print really costs.',
     status: statusOf(materialMissing, stocked.length > 0),
     missing: materialMissing,
+    gaps:
+      stocked.length === 0
+        ? [{ label: 'add a material', to: inSettings('materials') }]
+        : free.map((m) => ({ label: `price or retire ${m.name}`, to: inSettings('materials') })),
     cost:
       stocked.length === 0
         ? 'Material reads as free, which flatters every quote and hides what your failures cost.'
@@ -219,7 +257,6 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
           ? `${listed} ${free.length === 1 ? 'has' : 'have'} no cost, so anything printed in ${free.length === 1 ? 'it' : 'them'} reads as free — give ${free.length === 1 ? 'it' : 'them'} a price, or retire ${free.length === 1 ? 'it' : 'them'} if you no longer use ${free.length === 1 ? 'it' : 'them'}.`
           : null,
     distorts: materialMissing.length > 0,
-    fix: stocked.length > 0 && free.length > 0 ? { label: `price or retire ${listed}`, to: '/settings?tab=materials' } : undefined,
   })
 
   /* ---- your hours ----------------------------------------------------- */
@@ -232,6 +269,10 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'The biggest line on most quotes.',
     status: statusOf(labourMissing, num(rateCard.design_hourly) > 0),
     missing: labourMissing,
+    gaps: labourMissing.map((m) => ({
+      label: `set your ${m}`,
+      to: inSettings('rates', m === 'design rate' ? 's-design' : 's-post'),
+    })),
     cost:
       labourMissing.length > 0
         ? 'Your own hours are being quoted at nothing, which is the most common way a shop works a full year for free.'
@@ -253,6 +294,16 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     decides: 'Your floor, what you take up front, and what you make on material.',
     status: statusOf(termsMissing, !quotes || num(rateCard.deposit_pct) > 0),
     missing: termsMissing,
+    gaps: termsMissing.map((m) =>
+      m === 'shop minimum'
+        ? { label: 'set a shop minimum', to: inSettings('rates', 's-min') }
+        : m === 'deposit'
+          ? { label: 'set a deposit', to: inSettings('rates', 's-dep') }
+          : m === 'material markup'
+            ? { label: 'set your material markup', to: inSettings('rates', 's-markup') }
+            : // Only the setup guide asks this one, and it opens on it.
+              { label: 'say how you get paid', to: '/setup-guide' },
+    ),
     cost:
       termsMissing.includes('material markup')
         ? 'Material is being sold at cost.'
@@ -275,6 +326,7 @@ export function planFor({ shop, rateCard, printerRows, materials }: ShopSnapshot
     completeness: score / sections.length,
     remaining: sections.filter((s) => s.status !== 'done'),
     distorting: sections.filter((s) => s.distorts),
+    gaps: [...sections.filter((s) => s.distorts), ...sections.filter((s) => !s.distorts)].flatMap((s) => s.gaps),
     done: sections.every((s) => s.status === 'done'),
   }
 }
