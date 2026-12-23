@@ -306,6 +306,43 @@ describe('the project page for work nobody is paying for', () => {
     expect(screen.getByRole('button', { name: /new assembly/i })).toBeDefined()
   })
 
+  it('takes "Keep, not for sale" on every piece as the answer, and still lets it change', async () => {
+    const { ctx, data, jobId } = await started()
+    const c2 = await data.loadShopContext()
+    const run = await data.recordPrintRun(ctx.shop.id, jobId, ctx.profile.id, {
+      printerId: c2.printers[0].id, materialId: c2.materials[0].id, hours: 5, unitsUsed: 60,
+      outcome: 'success', failureReason: null, note: null, startedAt: null,
+    })
+    const runId = typeof run === 'string' ? run : ((await currentDb.select('select id from print_runs')) as { id: string }[])[0].id
+    await data.recordMadeItems(ctx.shop.id, jobId, runId, [
+      { sectionId: null, label: 'Hang', grams: 60, unitCost: 4 },
+      { sectionId: null, label: 'Hook', grams: 6, unitCost: 1 },
+    ] as never)
+    const ids = ((await currentDb.select('select id from made_items')) as { id: string }[]).map((x) => x.id)
+    const status = async () => ((await currentDb.select('select status from made_items')) as { status: string }[]).map((x) => x.status)
+    await data.placeItems(ctx.shop.id, jobId, ids.slice(0, 1), { kind: 'kept' })
+    await data.updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, 'review')
+    const user = userEvent.setup()
+    const ask = () => screen.findByRole('group', { name: /is this for sale/i })
+    const pressed = async (name: RegExp) => within(await ask()).getByRole('button', { name }).getAttribute('aria-pressed')
+
+    // One kept and one still waiting is not an answer.
+    await renderProject(jobId, ctx)
+    await ask()
+    expect(screen.queryByText(/so guma answered no/i)).toBeNull()
+    expect(await pressed(/^no/i)).toBe('false')
+    cleanup()
+
+    await data.placeItems(ctx.shop.id, jobId, ids.slice(1), { kind: 'kept' })
+    await renderProject(jobId, ctx)
+    await screen.findByText(/so guma answered no/i)
+    expect(await pressed(/^no/i)).toBe('true')
+
+    await user.click(within(await ask()).getByRole('button', { name: /^yes$/i }))
+    await waitFor(async () => expect(await status()).toEqual(['made', 'made']))
+    expect(await pressed(/^yes$/i)).toBe('true')
+  })
+
   it('shows no money, no promised window and no handover', async () => {
     // Not "empty" — they do not apply. Showing them unfilled turns the page
     // into a list of things you have failed to do, which is the complaint
@@ -550,7 +587,7 @@ describe('a master program — BathyTopo', () => {
     // Lands on Maui: an ordinary project at its first stage, with the way
     // back up one click per level.
     expect(await screen.findByRole('link', { name: 'BathyTopo' })).toBeDefined()
-    expect(screen.getByRole('link', { name: 'Hawaiian Islands' })).toBeDefined()
+    expect(await screen.findByRole('link', { name: 'Hawaiian Islands' })).toBeDefined()
     const rows = (await currentDb.select(
       "select j.phase, s.name from jobs j join series s on s.id = j.series_id where j.title = 'Maui'",
     )) as { phase: string; name: string }[]

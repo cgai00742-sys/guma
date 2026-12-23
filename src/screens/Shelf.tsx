@@ -25,7 +25,7 @@
  * figure means the denominator grows with every batch, and last month's
  * number quietly becomes wrong -- see 0014_selling.sql.
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import EtsyListing from './EtsyListing'
 import {
@@ -83,6 +83,8 @@ interface SellOut {
   channelId: string | null
   units: number
   unitPrice: number
+  /** The day it left, YYYY-MM-DD. */
+  soldOn: string
   shippingCharged: number
   shippingCost: number
   person: PersonInput | null
@@ -387,7 +389,7 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
         channelId: out.channelId,
         units: out.units,
         unitPrice: out.unitPrice,
-        soldOn: todayISO(),
+        soldOn: out.soldOn,
         shippingCharged: out.shippingCharged,
         shippingCost: out.shippingCost,
         kind: out.kind,
@@ -427,7 +429,6 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
     }
   }
 
-  const sellingProduct = selling ? products?.find((p) => p.id === selling.productId) : undefined
 
   async function editChannel(next: ChannelInput) {
     setBusy(true)
@@ -569,7 +570,29 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
                             sales={sales}
                             money={money}
                             busy={busy}
-                            onSell={(batchId) => setSelling({ batchId, productId: product.id })}
+                            onSell={(batchId) => {
+                              setError(null)
+                              setSelling({ batchId, productId: product.id })
+                            }}
+                            sellingBatch={selling?.productId === product.id ? selling.batchId : null}
+                            sellForm={
+                              selling?.productId === product.id ? (
+                                <SellDialog
+                                  key={selling.batchId}
+                                  name={product.name}
+                                  options={pieceOptions(product, colors)}
+                                  start={selling.batchId}
+                                  usual={lastPrice(product, sales)}
+                                  channels={channels.filter((c) => !c.archived)}
+                                  money={money}
+                                  busy={busy}
+                                  error={error}
+                                  onCancel={() => setSelling(null)}
+                                  people={people}
+                                  onSell={(out) => void sell(out)}
+                                />
+                              ) : null
+                            }
                             shopId={ctx.shop.id}
                             colors={colors}
                             onColorsChanged={reloadColors}
@@ -766,7 +789,7 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
         </div>
       )}
 
-      {error && (
+      {error && !selling && (
         <div className="alert" style={{ marginBottom: 8 }}>
           <span>{error}</span>
         </div>
@@ -844,22 +867,6 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
           onSave={editChannel}
         />
       )}
-
-      {selling && sellingProduct && (
-        <SellDialog
-          key={selling.productId}
-          name={sellingProduct.name}
-          options={pieceOptions(sellingProduct, colors)}
-          start={selling.batchId}
-          usual={lastPrice(sellingProduct, sales)}
-          channels={channels.filter((c) => !c.archived)}
-          money={money}
-          busy={busy}
-          onCancel={() => setSelling(null)}
-          people={people}
-          onSell={(out) => void sell(out)}
-        />
-      )}
     </div>
   )
 }
@@ -910,6 +917,8 @@ function Batches({
   onAskRemove = () => undefined,
   onRemoveBatch = () => undefined,
   onRemoveProduct = () => undefined,
+  sellingBatch = null,
+  sellForm = null,
 }: {
   product: ProductRow
   sales: SaleRow[]
@@ -932,6 +941,9 @@ function Batches({
   onAskRemove?: (id: string | null) => void
   onRemoveBatch?: (batchId: string) => void
   onRemoveProduct?: () => void
+  /** The batch being sold from, and its form, opened right under it. */
+  sellingBatch?: string | null
+  sellForm?: ReactNode
 }) {
   if (product.batches.length === 0) {
     return (
@@ -1024,6 +1036,7 @@ function Batches({
                   </button>
                 ))}
             </div>
+            {sellingBatch === b.id && sellForm}
             {b.note && (
               <div style={{ fontSize: 11, color: 'var(--txt-3)', marginTop: 2 }}>{b.note}</div>
             )}
@@ -1561,6 +1574,7 @@ function SellDialog({
   people,
   money,
   busy,
+  error = null,
   onCancel,
   onSell,
 }: {
@@ -1575,6 +1589,8 @@ function SellDialog({
   people: KnownPerson[]
   money: (n: number) => string
   busy: boolean
+  /** Why it would not record, said here where the button is. */
+  error?: string | null
   onCancel: () => void
   onSell: (out: SellOut) => void
 }) {
@@ -1583,6 +1599,8 @@ function SellDialog({
   const picked = options.find((o) => o.batchId === batchId)
   const left = picked?.left ?? 0
   const [units, setUnits] = useState('1')
+  /** Today unless said: a Saturday market is often typed in on Monday. */
+  const [soldOn, setSoldOn] = useState(todayISO())
   const [shipIn, setShipIn] = useState('')
   const [shipOut, setShipOut] = useState('')
   const [price, setPrice] = useState(usual ? String(usual) : '')
@@ -1600,12 +1618,13 @@ function SellDialog({
   const who = showWho || kind !== 'sale'
   const named = hasPerson(person)
   const priceOk = kind === 'donation' || kind === 'reserved' ? true : price.trim() !== '' && p >= 0
-  const ok = n >= 1 && n <= left && priceOk && (kind !== 'reserved' || named)
+  const dayOk = kind === 'reserved' || (soldOn !== '' && soldOn <= todayISO())
+  const ok = n >= 1 && n <= left && priceOk && dayOk && (kind !== 'reserved' || named)
 
   const title = kind === 'sale' ? `Sold some ${name}` : kind === 'donation' ? `Gave some ${name}` : `Holding some ${name}`
 
   return (
-    <div className="pane" style={{ position: 'sticky', bottom: 12, marginTop: 12 }}>
+    <div className="pane" style={{ margin: '10px 0' }}>
       <h3>
         {title}
         <span style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'var(--txt-3)', textTransform: 'none', letterSpacing: 0 }}>
@@ -1659,6 +1678,12 @@ function SellDialog({
           <label className="lbl" htmlFor="sd-units">How many</label>
           <input id="sd-units" type="number" min="1" max={left} step="1" value={units} onChange={(e) => setUnits(e.target.value)} />
         </div>
+        {kind !== 'reserved' && (
+          <div className="fld">
+            <label className="lbl" htmlFor="sd-day">{kind === 'donation' ? 'Day given' : 'Day sold'}</label>
+            <input id="sd-day" type="date" max={todayISO()} value={soldOn} onChange={(e) => setSoldOn(e.target.value)} />
+          </div>
+        )}
         {kind !== 'donation' && (
           <div className="fld">
             <label className="lbl" htmlFor="sd-price">{kind === 'reserved' ? 'Agreed price each' : 'Price each'}</label>
@@ -1676,20 +1701,20 @@ function SellDialog({
             )}
           </div>
         )}
-        {kind === 'sale' && (
-          <div className="fld">
-            <label className="lbl" htmlFor="sd-channel">Where</label>
-            <select id="sd-channel" value={channelId} onChange={(e) => setChannelId(e.target.value)}>
-              <option value="">Direct — nobody takes a cut</option>
-              {channels.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-          </div>
-        )}
       </div>
       {kind !== 'reserved' && (
         <div className="grid3" style={{ marginTop: 8 }}>
+          {kind === 'sale' && (
+            <div className="fld">
+              <label className="lbl" htmlFor="sd-channel">Where</label>
+              <select id="sd-channel" value={channelId} onChange={(e) => setChannelId(e.target.value)}>
+                <option value="">Direct — nobody takes a cut</option>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
           {kind === 'sale' && (
             <div className="fld">
               <label className="lbl" htmlFor="sd-shipin">Shipping the buyer paid</label>
@@ -1767,6 +1792,11 @@ function SellDialog({
         </div>
       )}
 
+      {error && (
+        <div className="alert" style={{ marginTop: 10 }}>
+          <span>{error}</span>
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
         <button type="button" className="btn" onClick={onCancel} disabled={busy}>Cancel</button>
         <button
@@ -1781,6 +1811,7 @@ function SellDialog({
               channelId: kind === 'sale' ? channelId || null : null,
               units: n,
               unitPrice: kind === 'donation' ? 0 : p,
+              soldOn: kind === 'reserved' ? todayISO() : soldOn,
               shippingCharged: si,
               shippingCost: so,
               person: named ? person : null,
@@ -1954,6 +1985,7 @@ function SaleLine({
   const [person, setPerson] = useState<PersonInput>(emptyPerson(kind === 'donation' ? 'nonprofit' : 'individual'))
   const [price, setPrice] = useState(String(Number(s.unit_price) || ''))
   const [channelId, setChannelId] = useState('')
+  const [paidOn, setPaidOn] = useState(todayISO())
   const net =
     Number(s.units) * Number(s.unit_price) - Number(s.fee_total) + Number(s.shipping_charged ?? 0) - Number(s.shipping_cost ?? 0)
   return (
@@ -2037,6 +2069,10 @@ function SaleLine({
         <div className="whoform" style={{ flexBasis: '100%' }}>
           <div className="grid3">
             <div className="fld">
+              <label className="lbl" htmlFor={`paidon-${s.id}`}>Day paid</label>
+              <input id={`paidon-${s.id}`} type="date" max={todayISO()} value={paidOn} onChange={(e) => setPaidOn(e.target.value)} />
+            </div>
+            <div className="fld">
               <label className="lbl" htmlFor={`paid-${s.id}`}>Price each</label>
               <input id={`paid-${s.id}`} type="number" min="0" step="any" value={price} onChange={(e) => setPrice(e.target.value)} />
             </div>
@@ -2054,9 +2090,9 @@ function SaleLine({
             <button
               type="button"
               className="btn sm primary"
-              disabled={busy || price.trim() === '' || !(Number(price) >= 0)}
+              disabled={busy || price.trim() === '' || !(Number(price) >= 0) || paidOn === '' || paidOn > todayISO()}
               onClick={() => {
-                onSettle({ as: 'sale', unitPrice: Number(price), channelId: channelId || null, soldOn: todayISO() })
+                onSettle({ as: 'sale', unitPrice: Number(price), channelId: channelId || null, soldOn: paidOn })
                 setMode('none')
               }}
             >

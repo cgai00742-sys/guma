@@ -392,4 +392,18 @@ describe('the order the questions come in', () => {
     await user.click(screen.getByRole('button', { name: /client file needs work/i }))
     expect(hours().value).toBe('9')
   })
+
+  it('a quote starts from the sliced files, with typing it in one link away', async () => {
+    await renderIntake('client')
+    const user = userEvent.setup()
+    const drop = screen.getByLabelText(/price from a sliced file/i)
+    before(drop, screen.getByRole('group', { name: /asset origin/i }))
+    expect(screen.queryByLabelText(/^machine$/i)).toBeNull()
+    await user.click(screen.getByRole('button', { name: /no sliced file yet/i }))
+    const grams = screen.getByLabelText(/per part$/i, { selector: '#q-grams' })
+    await user.type(grams, '5')
+    await user.clear(grams)
+    // Clearing a number to retype it does not take the box away.
+    expect(screen.getByLabelText(/^machine$/i)).toBeDefined()
+  })
 })

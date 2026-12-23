@@ -2764,6 +2764,22 @@ function MadeItems({
     void load()
   }, [load, detail.runs])
 
+  /**
+   * Every good piece already marked "Keep, not for sale" -- in Prints to
+   * check, say -- has answered the question. Written down as No, once, with
+   * the buttons still there to change it (23 Dec 2026).
+   */
+  const inferred = useRef(false)
+  const good = (items ?? []).filter((i) => i.status !== 'failed')
+  const allKept = good.length > 0 && good.every((i) => i.status === 'kept')
+  const tracked = detail.runs.every((r) => !r.sliceImportId || (items ?? []).some((i) => i.runId === r.id))
+  const infer = sale === 'ask' && detail.phase === 'review' && !skipped && allKept && tracked
+  useEffect(() => {
+    if (!infer || inferred.current) return
+    inferred.current = true
+    void act(() => onSale(false), 'Every piece was already marked Keep, so Guma answered No. Choose Yes if that is wrong.')
+  }, [infer]) // eslint-disable-line react-hooks/exhaustive-deps
+
   async function act(fn: () => Promise<unknown>, msg?: string) {
     setBusy(true)
     setError(null)

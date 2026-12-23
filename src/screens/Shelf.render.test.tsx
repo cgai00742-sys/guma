@@ -10,7 +10,7 @@
  * showing the right number in the wrong place.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { makeCtx } from '../lib/fixtures'
@@ -593,5 +593,33 @@ describe('selling the next one', () => {
     expect((screen.getByLabelText(/agreed price each/i) as HTMLInputElement).value).toBe('')
     await user.click(screen.getByRole('button', { name: /^sold$/i }))
     expect((screen.getByLabelText(/^price each/i) as HTMLInputElement).value).toBe('11')
+  })
+
+  it('opens under its button and asks the day, so Saturday typed in on Monday is Saturday', async () => {
+    const user = userEvent.setup()
+    await renderShelf()
+    await user.click(await screen.findByText('Hex keychain'))
+    await user.click(await screen.findByRole('button', { name: /donate, reserve, or sold/i }))
+    const day = screen.getByLabelText(/day sold/i) as HTMLInputElement
+    expect(day.compareDocumentPosition(screen.getByRole('button', { name: /rename/i })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(day.value).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    const record = screen.getByRole('button', { name: /record it/i }) as HTMLButtonElement
+    fireEvent.change(day, { target: { value: '2999-01-01' } })
+    expect(record.disabled, 'not in the future').toBe(true)
+    fireEvent.change(day, { target: { value: '2026-10-10' } })
+    await user.click(record)
+    await waitFor(() => expect(recordSale).toHaveBeenCalled())
+    expect((recordSale.mock.calls[0] as unknown as [string, Record<string, unknown>])[1].soldOn).toBe('2026-10-10')
+  })
+
+  it('says why it could not be recorded, in the form', async () => {
+    recordSale.mockRejectedValueOnce(new Error('Only 2 are left.'))
+    const user = userEvent.setup()
+    await renderShelf()
+    await user.click(await screen.findByText('Hex keychain'))
+    await user.click(await screen.findByRole('button', { name: /donate, reserve, or sold/i }))
+    await user.click(screen.getByRole('button', { name: /record it/i }))
+    expect(await screen.findAllByText('Only 2 are left.')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /record it/i })).toBeDefined()
   })
 })

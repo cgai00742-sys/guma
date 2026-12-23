@@ -190,6 +190,7 @@ describe('a quote whose machine has been retired', () => {
       </MemoryRouter>,
     )
     await userEvent.setup().click(await screen.findByRole('button', { name: /someone is paying/i }))
+    await userEvent.setup().click(screen.getByRole('button', { name: /no sliced file yet/i }))
     const options = [...(screen.getByLabelText(/^machine$/i) as HTMLSelectElement).options].map((o) => o.textContent)
     expect(options.some((o) => /retired|Prusa XL/.test(o ?? ''))).toBe(false)
   })

@@ -480,6 +480,17 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
     setEmail(c.email ?? '')
     setPhone(c.phone ?? '')
   }
+  /** The numbers a sliced file would fill in, typed by hand: behind a link
+   *  until asked for, and in view whenever there is something in them. */
+  const [typing, setTyping] = useState(false)
+  const typedPrint =
+    typing || !!reviseJobId || input.unitsPerPart > 0 || input.printHrsPerPart > 0 || input.quantity > 1 || input.flatEach > 0
+
+  // Once shown they stay, so clearing a number to retype it never hides the box.
+  useEffect(() => {
+    if (typedPrint) setTyping(true)
+  }, [typedPrint])
+
   /** Take the person to the field that is still empty. */
   function goTo(id: string) {
     const el = document.getElementById(id)
@@ -1118,6 +1129,160 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
           <>
           <div className="pane" style={{ margin: 0 }}>
             <h3>
+              The print
+              <span
+                style={{
+                  fontFamily: 'var(--mono)',
+                  fontSize: 10,
+                  color: 'var(--txt-3)',
+                  textTransform: 'none',
+                  letterSpacing: 0,
+                }}
+              >
+                per part × quantity
+              </span>
+            </h3>
+            <QuoteFiles
+              ctx={filesCtx}
+              lines={input.builds ?? []}
+              files={files}
+              onPending={setFolderPending}
+              fallbackPrinterId={printerId}
+              fallbackMaterialId={materialId}
+              onAdd={(lines, file) => {
+                setInput((s) => ({ ...s, builds: [...(s.builds ?? []), ...lines] }))
+                setFiles((f) => [...f, file])
+              }}
+              onChange={(builds) => setInput((s) => ({ ...s, builds }))}
+              onClear={() => {
+                setTyping(true)
+                setInput((s) => ({ ...s, builds: [] }))
+                setFiles([])
+              }}
+            />
+            {(input.builds?.length ?? 0) === 0 &&
+              (typedPrint ? (
+              <>
+            <div className="grid2">
+              <div className="fld">
+                <label className="lbl" htmlFor="q-qty">
+                  Quantity
+                </label>
+                <input id="q-qty" type="number" min="1" value={input.quantity} onChange={num('quantity')} />
+              </div>
+              <div className="fld">
+                <label className="lbl" htmlFor="q-mat">
+                  Material
+                </label>
+                <select id="q-mat" value={materialId} onChange={(e) => setMaterialId(e.target.value)}>
+                  {ctx.materials.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {/* Machine gets its own full-width row: the option labels are too
+                long for a third of a row. This was a real clipping bug. */}
+            <div className="fld" style={{ marginTop: 10 }}>
+              <label className="lbl" htmlFor="q-mach">
+                Machine
+              </label>
+              <select id="q-mach" value={printerId} onChange={(e) => setPrinterId(e.target.value)}>
+                {ctx.printers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {p.model}
+                  </option>
+                ))}
+                {retiredKept.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {p.model} (retired)
+                  </option>
+                ))}
+              </select>
+              <div className="hint">
+                {printer
+                  ? `${money0(printer.ratePerHour)}/h machine time plus ${money0(printer.wearPerHour)}/h wear. Both lines re-price when you switch.`
+                  : 'No machine on file.'}
+              </div>
+            </div>
+            <div className="grid2" style={{ marginTop: 10 }}>
+              <div className="fld">
+                <label className="lbl" htmlFor="q-grams">
+                  {unitWord} per part
+                </label>
+                <input
+                  id="q-grams"
+                  type="number"
+                  min="0"
+                  value={input.unitsPerPart}
+                  onChange={num('unitsPerPart')}
+                />
+                <div className="hint">Slicer figure plus supports and purge.</div>
+              </div>
+              <div className="fld">
+                <label className="lbl" htmlFor="q-hrs">
+                  Print time per part
+                </label>
+                <HoursInput
+                  id="q-hrs"
+                  label="Print time per part"
+                  value={input.printHrsPerPart}
+                  onChange={(h) => set('printHrsPerPart')(h ?? 0)}
+                />
+                <div className="hint">From the slicer estimate.</div>
+              </div>
+            </div>
+              </>
+              ) : (
+                <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 8, fontSize: 12 }} onClick={() => setTyping(true)}>
+                  No sliced file yet? Type in the grams and hours
+                </button>
+              ))}
+            <div className="grid3" style={{ marginTop: 10 }}>
+            <div className="fld">
+              <label className="lbl" htmlFor="q-post">
+                Finishing time, all parts
+              </label>
+              <HoursInput
+                id="q-post"
+                label="Finishing time"
+                value={input.finishingHrs}
+                onChange={(h) => set('finishingHrs')(h ?? 0)}
+              />
+              <div className="hint">Support removal, sanding, wash &amp; cure, assembly.</div>
+            </div>
+            </div>
+  <label
+              style={{
+                display: 'flex',
+                gap: 10,
+                alignItems: 'flex-start',
+                cursor: 'pointer',
+                marginTop: 12,
+                paddingTop: 12,
+                borderTop: '1px solid var(--line)',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={input.rush}
+                onChange={(e) => set('rush')(e.target.checked)}
+                style={{ marginTop: 2, width: 'auto' }}
+              />
+              <span>
+                <span style={{ fontSize: 13, color: 'var(--txt)', display: 'block' }}>
+                  Rush project — {trimPct(rates.rushPct, rates.locale)}% surcharge
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--txt-3)' }}>
+                  Jumps the queue and takes a machine off whatever it is on.
+                </span>
+              </span>
+            </label>
+          </div>
+          <div className="pane" style={{ margin: 0 }}>
+            <h3>
               The asset
               <span
                 style={{
@@ -1196,167 +1361,6 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                 </div>
               </div>
             )}
-          </div>
-          <div className="pane" style={{ margin: 0 }}>
-            <h3>
-              The print
-              <span
-                style={{
-                  fontFamily: 'var(--mono)',
-                  fontSize: 10,
-                  color: 'var(--txt-3)',
-                  textTransform: 'none',
-                  letterSpacing: 0,
-                }}
-              >
-                per part × quantity
-              </span>
-            </h3>
-            <QuoteFiles
-              ctx={filesCtx}
-              lines={input.builds ?? []}
-              files={files}
-              onPending={setFolderPending}
-              fallbackPrinterId={printerId}
-              fallbackMaterialId={materialId}
-              onAdd={(lines, file) => {
-                setInput((s) => ({ ...s, builds: [...(s.builds ?? []), ...lines] }))
-                setFiles((f) => [...f, file])
-              }}
-              onChange={(builds) => setInput((s) => ({ ...s, builds }))}
-              onClear={() => {
-                setInput((s) => ({ ...s, builds: [] }))
-                setFiles([])
-              }}
-            />
-            {(input.builds?.length ?? 0) === 0 ? (
-              <>
-            <div className="grid2">
-              <div className="fld">
-                <label className="lbl" htmlFor="q-qty">
-                  Quantity
-                </label>
-                <input id="q-qty" type="number" min="1" value={input.quantity} onChange={num('quantity')} />
-              </div>
-              <div className="fld">
-                <label className="lbl" htmlFor="q-mat">
-                  Material
-                </label>
-                <select id="q-mat" value={materialId} onChange={(e) => setMaterialId(e.target.value)}>
-                  {ctx.materials.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            {/* Machine gets its own full-width row: the option labels are too
-                long for a third of a row. This was a real clipping bug. */}
-            <div className="fld" style={{ marginTop: 10 }}>
-              <label className="lbl" htmlFor="q-mach">
-                Machine
-              </label>
-              <select id="q-mach" value={printerId} onChange={(e) => setPrinterId(e.target.value)}>
-                {ctx.printers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — {p.model}
-                  </option>
-                ))}
-                {retiredKept.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — {p.model} (retired)
-                  </option>
-                ))}
-              </select>
-              <div className="hint">
-                {printer
-                  ? `${money0(printer.ratePerHour)}/h machine time plus ${money0(printer.wearPerHour)}/h wear. Both lines re-price when you switch.`
-                  : 'No machine on file.'}
-              </div>
-            </div>
-            <div className="grid3" style={{ marginTop: 10 }}>
-              <div className="fld">
-                <label className="lbl" htmlFor="q-grams">
-                  {unitWord} per part
-                </label>
-                <input
-                  id="q-grams"
-                  type="number"
-                  min="0"
-                  value={input.unitsPerPart}
-                  onChange={num('unitsPerPart')}
-                />
-                <div className="hint">Slicer figure plus supports and purge.</div>
-              </div>
-              <div className="fld">
-                <label className="lbl" htmlFor="q-hrs">
-                  Print time per part
-                </label>
-                <HoursInput
-                  id="q-hrs"
-                  label="Print time per part"
-                  value={input.printHrsPerPart}
-                  onChange={(h) => set('printHrsPerPart')(h ?? 0)}
-                />
-                <div className="hint">From the slicer estimate.</div>
-              </div>
-              <div className="fld">
-                <label className="lbl" htmlFor="q-post">
-                  Finishing time, all parts
-                </label>
-                <HoursInput
-                  id="q-post"
-                  label="Finishing time"
-                  value={input.finishingHrs}
-                  onChange={(h) => set('finishingHrs')(h ?? 0)}
-                />
-                <div className="hint">Support removal, sanding, wash &amp; cure, assembly.</div>
-              </div>
-            </div>
-              </>
-            ) : (
-              <div className="grid3" style={{ marginTop: 10 }}>
-              <div className="fld">
-                <label className="lbl" htmlFor="q-post">
-                  Finishing time, all parts
-                </label>
-                <HoursInput
-                  id="q-post"
-                  label="Finishing time"
-                  value={input.finishingHrs}
-                  onChange={(h) => set('finishingHrs')(h ?? 0)}
-                />
-                <div className="hint">Support removal, sanding, wash &amp; cure, assembly.</div>
-              </div>
-              </div>
-            )}
-  <label
-              style={{
-                display: 'flex',
-                gap: 10,
-                alignItems: 'flex-start',
-                cursor: 'pointer',
-                marginTop: 12,
-                paddingTop: 12,
-                borderTop: '1px solid var(--line)',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={input.rush}
-                onChange={(e) => set('rush')(e.target.checked)}
-                style={{ marginTop: 2, width: 'auto' }}
-              />
-              <span>
-                <span style={{ fontSize: 13, color: 'var(--txt)', display: 'block' }}>
-                  Rush project — {trimPct(rates.rushPct, rates.locale)}% surcharge
-                </span>
-                <span style={{ fontSize: 11, color: 'var(--txt-3)' }}>
-                  Jumps the queue and takes a machine off whatever it is on.
-                </span>
-              </span>
-            </label>
           </div>
           {/* Everything that FINE-TUNES a price rather than producing one.
               Collapsed by default: a shop quoting a repeat job should never
