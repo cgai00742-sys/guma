@@ -224,7 +224,7 @@ describe('changing copies on the parts list reprices the project (CG, 8 Oct)', (
     await user.type(screen.getByLabelText(/project title/i), 'Five 16in Anson models')
     await user.upload(screen.getByLabelText(/price from a sliced file/i), MAUI())
     await screen.findByText(/Priced on Hatsa/)
-    await user.click(screen.getByRole('button', { name: /^save as pdf$/i }))
+    await user.click(screen.getByRole('button', { name: /open the quote pdf/i }))
     await waitFor(() => expect(currentDb.sqlite.prepare('select count(*) as n from job_parts').get()).not.toEqual({ n: 0 }))
     cleanup()
     const c = ctx as { shop: { id: string }; profile: { id: string } }

@@ -75,23 +75,23 @@ beforeEach(async () => {
 })
 
 describe('the three ways out of the intake form', () => {
-  it('offers exactly Save draft, Save as PDF and Intake', async () => {
+  it('ends on Start the project, the quote PDF and Save draft', async () => {
     await renderIntake()
     expect(screen.getByRole('button', { name: /^save draft$/i })).toBeDefined()
-    expect(screen.getByRole('button', { name: /^save as pdf$/i })).toBeDefined()
-    expect(screen.getByRole('button', { name: /^intake/i })).toBeDefined()
+    expect(screen.getByRole('button', { name: /open the quote pdf/i })).toBeDefined()
+    expect(screen.getByRole('button', { name: /^start the project$/i })).toBeDefined()
   })
 
   it('refuses all three until there is a client and a title, and says so', async () => {
     await renderIntake()
-    for (const name of [/^save draft$/i, /^save as pdf$/i, /^intake/i]) {
+    for (const name of [/^save draft$/i, /open the quote pdf/i, /^start the project$/i]) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)
     }
-    expect(screen.getByText(/needs a client and project title/i)).toBeDefined()
+    expect(screen.getByText(/needs a client and a project title/i)).toBeDefined()
 
     const user = userEvent.setup()
     await fillTheMinimum(user)
-    for (const name of [/^save draft$/i, /^save as pdf$/i, /^intake/i]) {
+    for (const name of [/^save draft$/i, /open the quote pdf/i, /^start the project$/i]) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false)
     }
     expect(screen.getByText(/ready to save/i)).toBeDefined()
@@ -116,7 +116,7 @@ describe('what each button actually does', () => {
     await renderIntake()
     const user = userEvent.setup()
     await fillTheMinimum(user)
-    await user.click(screen.getByRole('button', { name: /^intake/i }))
+    await user.click(screen.getByRole('button', { name: /^start the project$/i }))
 
     await waitFor(() => expect(takeProjectIn).toHaveBeenCalledTimes(1))
     expect(takeProjectIn).toHaveBeenCalledWith('shop-1', 'job-7', 'usr-1')
@@ -129,7 +129,7 @@ describe('what each button actually does', () => {
     await renderIntake()
     const user = userEvent.setup()
     await fillTheMinimum(user)
-    await user.click(screen.getByRole('button', { name: /^save as pdf$/i }))
+    await user.click(screen.getByRole('button', { name: /open the quote pdf/i }))
 
     await waitFor(() => expect(saveQuote).toHaveBeenCalledTimes(1))
     const sent = saveQuote.mock.calls[0][0].send
@@ -157,17 +157,17 @@ describe('what each button actually does', () => {
     await renderIntake()
     const user = userEvent.setup()
     await fillTheMinimum(user)
-    await user.click(screen.getByRole('button', { name: /^intake/i }))
+    await user.click(screen.getByRole('button', { name: /^start the project$/i }))
 
     await waitFor(() =>
-      expect((screen.getByRole('button', { name: /taking in/i }) as HTMLButtonElement).disabled).toBe(
+      expect((screen.getByRole('button', { name: /^starting/i }) as HTMLButtonElement).disabled).toBe(
         true,
       ),
     )
     expect((screen.getByRole('button', { name: /^save draft$/i }) as HTMLButtonElement).disabled).toBe(
       true,
     )
-    expect((screen.getByRole('button', { name: /^save as pdf$/i }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole('button', { name: /open the quote pdf/i }) as HTMLButtonElement).disabled).toBe(
       true,
     )
 
@@ -288,8 +288,8 @@ describe('a job nobody is paying for', () => {
 
     // The three client-quote buttons collapse to one: a quote, a PDF and a
     // deposit are all meaningless for work nobody is paying for.
-    expect(screen.queryByRole('button', { name: /save as pdf/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /intake →/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /open the quote pdf/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /start the project/i })).toBeNull()
     const start = screen.getByRole('button', { name: /start it/i }) as HTMLButtonElement
     expect(start.disabled).toBe(true)
     // And none of the quote around them (CG, 13 Oct): no price, no asset to
@@ -332,5 +332,64 @@ describe('a job nobody is paying for', () => {
     const picker = (await screen.findByLabelText(/pick an existing client/i)) as HTMLSelectElement
     const labels = Array.from(picker.options).map((o) => o.textContent ?? '')
     expect(labels.some((l) => /in-house/i.test(l))).toBe(false)
+  })
+})
+
+/** Chach, 23 Dec 2026: "Does the question flow appropriately ... Does it make
+ *  sense to have it in this order versus another." */
+describe('the order the questions come in', () => {
+  const before = (a: Element, b: Element) =>
+    expect(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+  it('your own work: the name first, the date last, then the button', async () => {
+    await renderIntake('inhouse')
+    const name = screen.getByLabelText(/name it/i)
+    const idea = screen.getByLabelText(/the idea/i)
+    const by = screen.getByLabelText(/finish by/i)
+    before(name, idea)
+    before(idea, by)
+    before(by, screen.getByRole('button', { name: /start it/i }))
+  })
+
+  it('a client: who to deal with sits beside the client, and the form ends on its button', async () => {
+    await renderIntake('client')
+    const client = screen.getByLabelText(/^client/i)
+    const contact = screen.getByLabelText(/person to deal with/i)
+    before(client, contact)
+    before(contact, screen.getByLabelText(/project title/i))
+    expect(contact.closest('details')).toBeNull()
+    before(screen.getByText(/more options/i), screen.getByRole('button', { name: /^start the project$/i }))
+  })
+
+  it('a missing answer is a click away from the button that needs it', async () => {
+    await renderIntake('client')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /give the project a title/i }))
+    expect(document.activeElement?.id).toBe('q-title')
+    await user.click(screen.getByRole('button', { name: /say who the client is/i }))
+    expect(document.activeElement?.id).toBe('q-client')
+  })
+
+  it('does not record an answer nobody gave to how they found you', async () => {
+    await renderIntake('client')
+    const user = userEvent.setup()
+    await fillTheMinimum(user)
+    expect((screen.getByLabelText(/how they found us/i) as HTMLSelectElement).value).toBe('')
+    await user.click(screen.getByRole('button', { name: /^save draft$/i }))
+    await waitFor(() => expect(saveQuote).toHaveBeenCalledTimes(1))
+    expect(saveQuote.mock.calls[0]![0].client.source).toBe('')
+  })
+
+  it('keeps the design time typed when the billing is switched and back, or the asset changes', async () => {
+    await renderIntake('client')
+    const user = userEvent.setup()
+    const hours = () => document.getElementById('q-dh') as HTMLInputElement
+    await user.clear(hours())
+    await user.type(hours(), '9')
+    await user.click(screen.getByRole('button', { name: /^flat design fee$/i }))
+    await user.click(screen.getByRole('button', { name: /^bill hourly$/i }))
+    expect(hours().value).toBe('9')
+    await user.click(screen.getByRole('button', { name: /client file needs work/i }))
+    expect(hours().value).toBe('9')
   })
 })

@@ -98,6 +98,15 @@ interface PieceOption {
   left: number
 }
 
+/** What one of these sold for last. A donation or a hold says nothing about it. */
+function lastPrice(product: ProductRow, sales: SaleRow[]): number | null {
+  const mine = new Set(product.batches.map((b) => b.id))
+  const last = sales
+    .filter((s) => mine.has(s.batch_id) && (s.kind ?? 'sale') === 'sale' && Number(s.unit_price) > 0)
+    .reduce<SaleRow | null>((a, s) => (a === null || s.sold_on > a.sold_on ? s : a), null)
+  return last ? Number(last.unit_price) : null
+}
+
 /** The pieces of a product that can still leave, one choice per batch. */
 function pieceOptions(product: ProductRow, colors: ShopColor[]): PieceOption[] {
   return product.batches
@@ -553,6 +562,44 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
                     {open && product && (
                       <tr>
                         <td colSpan={10} style={{ background: 'var(--panel-2)' }}>
+                          {/* What is here and the button to sell it come first: it is what a
+                              product is opened for most. Details and Etsy follow. */}
+                          <Batches
+                            product={product}
+                            sales={sales}
+                            money={money}
+                            busy={busy}
+                            onSell={(batchId) => setSelling({ batchId, productId: product.id })}
+                            shopId={ctx.shop.id}
+                            colors={colors}
+                            onColorsChanged={reloadColors}
+                            onRecolor={(batchId, units, colorId) =>
+                              void editProduct(
+                                () => recolorPieces(ctx.shop.id, batchId, units, colorId).then(() => undefined),
+                                colorId ? `${units} marked ${colorById.get(colorId)?.name ?? 'in that color'}.` : 'Color taken off.',
+                              )
+                            }
+                            onUndo={undoSale}
+                            people={people}
+                            channels={channels.filter((c) => !c.archived)}
+                            onSettle={(saleId, how) =>
+                              void editProduct(
+                                () => settleReservation(ctx.shop.id, saleId, how),
+                                how.as === 'donation' ? 'Handed over as a donation.' : 'Reservation paid — sold.',
+                              )
+                            }
+                            onPerson={(saleId, person) =>
+                              void editProduct(
+                                () => setSalePerson(ctx.shop.id, saleId, person),
+                                person ? `Saved: ${person.name.trim()}.` : 'Name taken off.',
+                              )
+                            }
+                            jobTitles={jobTitles}
+                            removing={removing}
+                            onAskRemove={setRemoving}
+                            onRemoveBatch={(id) => void removeBatch(id)}
+                            onRemoveProduct={() => void removeProduct(product.id, product.name)}
+                          />
                           <ProductEdit
                             key={`${product.id}:${product.name}:${product.scale ?? ''}:${product.family_id ?? ''}`}
                             product={product}
@@ -591,42 +638,6 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
                             ctx={ctx}
                             productId={product.id}
                             unitCost={product.batches[0]?.unit_cost ?? null}
-                          />
-                          <Batches
-                            product={product}
-                            sales={sales}
-                            money={money}
-                            busy={busy}
-                            onSell={(batchId) => setSelling({ batchId, productId: product.id })}
-                            shopId={ctx.shop.id}
-                            colors={colors}
-                            onColorsChanged={reloadColors}
-                            onRecolor={(batchId, units, colorId) =>
-                              void editProduct(
-                                () => recolorPieces(ctx.shop.id, batchId, units, colorId).then(() => undefined),
-                                colorId ? `${units} marked ${colorById.get(colorId)?.name ?? 'in that color'}.` : 'Color taken off.',
-                              )
-                            }
-                            onUndo={undoSale}
-                            people={people}
-                            channels={channels.filter((c) => !c.archived)}
-                            onSettle={(saleId, how) =>
-                              void editProduct(
-                                () => settleReservation(ctx.shop.id, saleId, how),
-                                how.as === 'donation' ? 'Handed over as a donation.' : 'Reservation paid — sold.',
-                              )
-                            }
-                            onPerson={(saleId, person) =>
-                              void editProduct(
-                                () => setSalePerson(ctx.shop.id, saleId, person),
-                                person ? `Saved: ${person.name.trim()}.` : 'Name taken off.',
-                              )
-                            }
-                            jobTitles={jobTitles}
-                            removing={removing}
-                            onAskRemove={setRemoving}
-                            onRemoveBatch={(id) => void removeBatch(id)}
-                            onRemoveProduct={() => void removeProduct(product.id, product.name)}
                           />
                         </td>
                       </tr>
@@ -840,6 +851,7 @@ export default function Shelf({ ctx }: { ctx: ShopContext }) {
           name={sellingProduct.name}
           options={pieceOptions(sellingProduct, colors)}
           start={selling.batchId}
+          usual={lastPrice(sellingProduct, sales)}
           channels={channels.filter((c) => !c.archived)}
           money={money}
           busy={busy}
@@ -1343,18 +1355,7 @@ function NewProduct({
           <input id="sp-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Hex keychain" />
         </div>
         <div className="fld">
-          <label className="lbl" htmlFor="sp-units">How many on hand</label>
-          <input id="sp-units" type="number" min="0" step="1" value={units} onChange={(e) => setUnits(e.target.value)} />
-        </div>
-        <div className="fld">
-          <label className="lbl" htmlFor="sp-cost">What one cost to make</label>
-          <input id="sp-cost" type="number" min="0" step="any" value={cost} onChange={(e) => setCost(e.target.value)} />
-          <div className="hint">Your best figure. Nothing is checking it.</div>
-        </div>
-      </div>
-      <div className="grid3" style={{ marginTop: 8 }}>
-        <div className="fld">
-          <label className="lbl" htmlFor="sp-family">Family</label>
+          <label className="lbl" htmlFor="sp-family">Family (optional)</label>
           <select id="sp-family" value={familyId} onChange={(e) => setFamilyId(e.target.value)}>
             <option value="">Not in a family</option>
             {families.map((f) => (
@@ -1365,6 +1366,17 @@ function NewProduct({
         <div className="fld">
           <label className="lbl" htmlFor="sp-scale">Scale (optional)</label>
           <input id="sp-scale" value={scale} placeholder="1:465k" onChange={(e) => setScale(e.target.value)} />
+        </div>
+      </div>
+      <div className="grid3" style={{ marginTop: 8 }}>
+        <div className="fld">
+          <label className="lbl" htmlFor="sp-units">How many on hand</label>
+          <input id="sp-units" type="number" min="0" step="1" value={units} onChange={(e) => setUnits(e.target.value)} />
+        </div>
+        <div className="fld">
+          <label className="lbl" htmlFor="sp-cost">What one cost to make</label>
+          <input id="sp-cost" type="number" min="0" step="any" value={cost} onChange={(e) => setCost(e.target.value)} />
+          <div className="hint">Your best figure. Nothing is checking it.</div>
         </div>
       </div>
       {n > 0 && (
@@ -1544,6 +1556,7 @@ function SellDialog({
   name,
   options,
   start,
+  usual = null,
   channels,
   people,
   money,
@@ -1556,6 +1569,8 @@ function SellDialog({
   options: PieceOption[]
   /** The batch whose button opened the dialog. */
   start: string
+  /** What one went for last time, offered so it is not typed again. */
+  usual?: number | null
   channels: ChannelRow[]
   people: KnownPerson[]
   money: (n: number) => string
@@ -1570,7 +1585,7 @@ function SellDialog({
   const [units, setUnits] = useState('1')
   const [shipIn, setShipIn] = useState('')
   const [shipOut, setShipOut] = useState('')
-  const [price, setPrice] = useState('')
+  const [price, setPrice] = useState(usual ? String(usual) : '')
   const [channelId, setChannelId] = useState<string>('')
   const [person, setPerson] = useState<PersonInput>(emptyPerson())
   // Opened by default for a donation or a reservation, where who is the point.
@@ -1605,6 +1620,10 @@ function SellDialog({
             aria-pressed={kind === k}
             onClick={() => {
               setKind(k)
+              // A hold's price is optional and agreed with somebody, so the
+              // usual one is offered on a sale only.
+              if (k === 'sale' && price === '' && usual) setPrice(String(usual))
+              if (k !== 'sale' && usual && Number(price) === usual) setPrice('')
               if (k === 'donation' && !person.name.trim()) setPerson((x) => ({ ...x, kind: 'nonprofit' }))
             }}
           >
@@ -1652,6 +1671,9 @@ function SellDialog({
               placeholder={kind === 'reserved' ? 'Optional' : undefined}
               onChange={(e) => setPrice(e.target.value)}
             />
+            {usual != null && usual > 0 && Number(price) === usual && (
+              <div className="hint">What the last one sold for.</div>
+            )}
           </div>
         )}
         {kind === 'sale' && (

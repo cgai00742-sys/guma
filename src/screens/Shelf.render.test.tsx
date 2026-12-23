@@ -562,3 +562,36 @@ describe('families (CG, 19 Dec 2026)', () => {
     await waitFor(() => expect(updateProduct).toHaveBeenCalledWith(makeCtx().shop.id, 'prod-1', { familyId: 'fam-new' }))
   })
 })
+
+/** Chach, 23 Dec 2026: is each question needed, and does Guma know it already? */
+describe('selling the next one', () => {
+  beforeEach(() => {
+    products = keychains()
+    channels = [ETSY]
+    sales = [
+      { id: 's1', batch_id: 'batch-1', channel_id: null, channel_name: null, units: 1, unit_price: 9, fee_total: 0, sold_on: '2026-10-01', note: null },
+      { id: 's2', batch_id: 'batch-1', channel_id: null, channel_name: null, units: 1, unit_price: 11, fee_total: 0, sold_on: '2026-10-09', note: null },
+    ]
+  })
+
+  it('the stock and its sell button come before the pictures and the name', async () => {
+    const user = userEvent.setup()
+    await renderShelf()
+    await user.click(await screen.findByText('Hex keychain'))
+    const sell = await screen.findByRole('button', { name: /donate, reserve, or sold/i })
+    const rename = screen.getByRole('button', { name: /rename/i })
+    expect(sell.compareDocumentPosition(rename) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('offers the last price on a sale, and leaves a hold for you to say', async () => {
+    const user = userEvent.setup()
+    await renderShelf()
+    await user.click(await screen.findByText('Hex keychain'))
+    await user.click(await screen.findByRole('button', { name: /donate, reserve, or sold/i }))
+    expect((screen.getByLabelText(/^price each/i) as HTMLInputElement).value).toBe('11')
+    await user.click(screen.getByRole('button', { name: /reserve for someone/i }))
+    expect((screen.getByLabelText(/agreed price each/i) as HTMLInputElement).value).toBe('')
+    await user.click(screen.getByRole('button', { name: /^sold$/i }))
+    expect((screen.getByLabelText(/^price each/i) as HTMLInputElement).value).toBe('11')
+  })
+})

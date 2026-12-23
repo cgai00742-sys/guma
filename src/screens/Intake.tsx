@@ -131,6 +131,11 @@ const draftWorthKeeping = (d: IntakeDraft) =>
 
 const SOURCES = ['Word of mouth', 'Repeat client', 'Referral', 'Walk-in', 'Website enquiry']
 
+/** Where the design figure starts before anybody has typed one. */
+const startingDesign = (asset: AssetOrigin, billing: DesignBilling) =>
+  asset === 'fix' ? (billing === 'flat' ? 250 : 2) : billing === 'flat' ? 600 : 6
+const ASSETS_WITH_DESIGN: AssetOrigin[] = ['model', 'fix']
+
 /** The sentinel the client picker uses for work with no client. Not a
  *  client name: picking it switches this screen into in-house mode, where
  *  there is nothing to price and nobody to bill. */
@@ -219,7 +224,10 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
   const [contact, setContact] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
-  const [source, setSource] = useState(SOURCES[0])
+  /** Blank until it is asked: an unanswered question is not an answer. */
+  const [source, setSource] = useState('')
+  /** A name being typed, rather than picked from the clients on file. */
+  const [typingClient, setTypingClient] = useState(false)
   const [neededBy, setNeededBy] = useState('')
   const [brief, setBrief] = useState('')
   const [title, setTitle] = useState('')
@@ -437,6 +445,46 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
   const num = <K extends keyof QuoteInputs>(k: K) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const v = parseFloat(e.target.value)
     setInput((s) => ({ ...s, [k]: (isNaN(v) ? 0 : v) as QuoteInputs[K] }))
+  }
+
+  /**
+   * Hours and a flat fee are different numbers, so switching how design is
+   * billed swaps between them -- but back again gives back what was typed,
+   * and changing the asset only moves a figure nobody has touched.
+   */
+  const typedDesign = useRef<Partial<Record<DesignBilling, number>>>({})
+  function billDesign(next: DesignBilling) {
+    setInput((s) => {
+      if (s.designBilling === next) return s
+      typedDesign.current[s.designBilling] = s.designQty
+      return { ...s, designBilling: next, designQty: typedDesign.current[next] ?? startingDesign(s.assetOrigin, next) }
+    })
+  }
+  function chooseAsset(next: AssetOrigin) {
+    setInput((s) => ({
+      ...s,
+      assetOrigin: next,
+      designQty:
+        next !== 'ready' && ASSETS_WITH_DESIGN.some((a) => s.designQty === startingDesign(a, s.designBilling))
+          ? startingDesign(next, s.designBilling)
+          : s.designQty,
+    }))
+  }
+
+  /** Somebody new is typed; somebody on file is picked, and shown once. */
+  const showClientBox = typingClient || !clients.some((c) => c.name === client)
+  function pickClient(c: ClientRow) {
+    setTypingClient(false)
+    setClient(c.name)
+    setContact(c.contact ?? '')
+    setEmail(c.email ?? '')
+    setPhone(c.phone ?? '')
+  }
+  /** Take the person to the field that is still empty. */
+  function goTo(id: string) {
+    const el = document.getElementById(id)
+    el?.scrollIntoView?.({ block: 'center' })
+    el?.focus({ preventScroll: true })
   }
 
   const fleet = useMemo(
@@ -802,90 +850,14 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
               {canSave
                 ? 'Ready to save'
                 : inHouse
-                  ? 'Pending — needs a title'
-                  : 'Pending — needs a client and project title'}
+                  ? 'Needs a name'
+                  : client.trim()
+                    ? 'Needs a project title'
+                    : title.trim()
+                      ? 'Needs a client'
+                      : 'Needs a client and a project title'}
             </span>
           </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {reviseJobId ? (
-            <>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => persist('draft')}
-                disabled={saving !== 'idle' || !canSave}
-                title="Saves the new price as the next version, without a printable."
-              >
-                {saving === 'draft' ? 'Saving…' : 'Save revision'}
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => persist('send')}
-                disabled={saving !== 'idle' || !canSave}
-                title="Saves the next version and opens the printable to send them."
-              >
-                {saving === 'send' ? 'Preparing…' : 'Save revision as PDF'}
-              </button>
-            </>
-          ) : inHouse ? (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => persist('inhouse')}
-              disabled={saving !== 'idle' || !canSave}
-              title={
-                canSave
-                  ? 'Starts it as in-house work. No quote, no client, no invoice — record what it takes as you go.'
-                  : 'Give it a title first.'
-              }
-            >
-              {saving === 'inhouse' ? 'Starting…' : 'Start it'}
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => persist('draft')}
-                disabled={saving !== 'idle' || !canSave}
-                title={
-                  canSave
-                    ? 'Saves the price and the details, and leaves it off the board. Nothing is committed to.'
-                    : 'Add a client name and a project title first.'
-                }
-              >
-                {saving === 'draft' ? 'Saving…' : 'Save draft'}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => persist('send')}
-                disabled={saving !== 'idle' || !canSave}
-                title={
-                  canSave
-                    ? "Takes it in and opens the printable. Freezes today's rates onto the quote, so a later rate change can never move a number the client is holding. Guma doesn't email anything — the PDF is yours to send however you like."
-                    : 'Add a client name and a project title first.'
-                }
-              >
-                {saving === 'send' ? 'Preparing…' : 'Save as PDF'}
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => persist('intake')}
-                disabled={saving !== 'idle' || !canSave}
-                title={
-                  canSave
-                    ? 'Takes it in as a real project. It lands on the board at Intake and starts working through the gates.'
-                    : 'Add a client name and a project title first.'
-                }
-              >
-                {saving === 'intake' ? 'Taking in…' : 'Intake →'}
-              </button>
-            </>
-          )}
         </div>
       </div>
 
@@ -982,76 +954,105 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="pane" style={{ margin: 0 }}>
             <h3>{inHouse ? 'What you are making' : 'The job'}</h3>
-            <div className="grid2">
-              <div className="fld">
-                {!inHouse && (
-                  <label className="lbl" htmlFor="q-client">
+            {inHouse && (
+              <div className="hint" style={{ margin: '0 0 10px' }}>
+                Only the name is needed to start. No quote, no client, no invoice: log the prints and hours as
+                you go, and Guma counts what your own work costs.
+              </div>
+            )}
+            {!inHouse && (
+              <>
+                <div className="fld">
+                  <label className="lbl" htmlFor={showClientBox ? 'q-client' : 'q-client-pick'}>
                     Client *
                   </label>
-                )}
-                {!inHouse && clients.length > 0 && (
-                  <select
-                    aria-label="Pick an existing client"
-                    value={clients.some((c) => c.name === client) ? client : ''}
-                    style={{ marginBottom: 6 }}
-                    onChange={(e) => {
-                      const hit = clients.find((c) => c.name === e.target.value)
-                      setClient(e.target.value)
-                      // Their details come with them: a repeat client should
-                      // not have their phone number retyped every job, and
-                      // retyping is where a second spelling comes from.
-                      if (hit) {
-                        setContact(hit.contact ?? '')
-                        setEmail(hit.email ?? '')
-                        setPhone(hit.phone ?? '')
-                      }
-                    }}
-                  >
-                    <option value="">— someone new —</option>
-                    {clients.map((c) => (
-                      <option key={c.id} value={c.name}>
-                        {c.name}
-                        {c.active > 0 ? ` · ${c.active} active` : ''}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {inHouse ? (
-                  <div className="guide" style={{ marginTop: 0 }}>
-                    <div className="guide-g">
-                      <div className="guide-h"><span className="guide-tag">Your own work</span></div>
-                      <div className="guide-note">
-                        No quote, no client, no invoice. Log the runs and hours as you go, put what
-                        it makes on the shelf, and Guma counts what your own work costs.
-                      </div>
-                    </div>
+                  {clients.length > 0 && (
+                    <select
+                      id="q-client-pick"
+                      aria-label="Pick an existing client"
+                      value={showClientBox ? '' : client}
+                      style={{ marginBottom: showClientBox ? 6 : 0 }}
+                      onChange={(e) => {
+                        const hit = clients.find((c) => c.name === e.target.value)
+                        // Their details come with them: a repeat client should
+                        // not have their phone number retyped every job, and
+                        // retyping is where a second spelling comes from.
+                        if (hit) pickClient(hit)
+                        else {
+                          setTypingClient(true)
+                          setClient('')
+                          setContact('')
+                          setEmail('')
+                          setPhone('')
+                        }
+                      }}
+                    >
+                      <option value="">— someone new —</option>
+                      {clients.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                          {c.active > 0 ? ` · ${c.active} active` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {/* Only for somebody new. A picked client was shown twice:
+                      in the list, and again in a box to type them in. */}
+                  {showClientBox && (
+                    <input
+                      id="q-client"
+                      value={client}
+                      onChange={(e) => {
+                        setTypingClient(true)
+                        setClient(e.target.value)
+                      }}
+                      placeholder="Who is paying"
+                    />
+                  )}
+                  <ClientFieldHint typed={client} clients={clients} onPick={pickClient} />
+                </div>
+                {/* Beside the client they belong to. They sat under "More
+                    options", and the project then asked for them again. */}
+                <div className="grid3" style={{ marginTop: 10 }}>
+                  <div className="fld">
+                    <label className="lbl" htmlFor="q-contact">
+                      Person to deal with
+                    </label>
+                    <input
+                      id="q-contact"
+                      value={contact}
+                      onChange={(e) => setContact(e.target.value)}
+                      placeholder="Ray Q. — ops lead"
+                    />
                   </div>
-                ) : (
-                  <input
-                    id="q-client"
-                    value={client}
-                    onChange={(e) => setClient(e.target.value)}
-                    placeholder="Who is paying"
-                  />
+                  <div className="fld">
+                    <label className="lbl" htmlFor="q-email">
+                      Email
+                    </label>
+                    <input id="q-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </div>
+                  <div className="fld">
+                    <label className="lbl" htmlFor="q-phone">
+                      Phone
+                    </label>
+                    <input id="q-phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  </div>
+                </div>
+                {client.trim() !== '' && !clients.some((c) => normalise(c.name) === normalise(client.trim())) && (
+                  <div className="fld" style={{ marginTop: 10 }}>
+                    <label className="lbl" htmlFor="q-how">
+                      How they found us
+                    </label>
+                    <select id="q-how" value={source} onChange={(e) => setSource(e.target.value)}>
+                      <option value="">Not asked yet</option>
+                      {SOURCES.map((s) => (
+                        <option key={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
                 )}
-                {!inHouse && <ClientFieldHint
-                  typed={client}
-                  clients={clients}
-                  onPick={(c) => {
-                    setClient(c.name)
-                    setContact(c.contact ?? '')
-                    setEmail(c.email ?? '')
-                    setPhone(c.phone ?? '')
-                  }}
-                />}
-              </div>
-              <div className="fld">
-                <label className="lbl" htmlFor="q-need">
-                  {inHouse ? 'Aiming to finish by (optional)' : 'Needed by'}
-                </label>
-                <input id="q-need" type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} />
-              </div>
-            </div>
+              </>
+            )}
             <div className="fld" style={{ marginTop: 10 }}>
               <label className="lbl" htmlFor="q-title">
                 {inHouse ? 'Name it *' : 'Project title *'}
@@ -1063,10 +1064,27 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                 placeholder={inHouse ? 'Oʻahu' : 'Four sensor mast brackets'}
               />
             </div>
+            <div className="fld" style={{ marginTop: 10 }}>
+              <label className="lbl" htmlFor="q-brief">
+                {inHouse ? 'The idea (optional)' : 'What they asked for'}
+              </label>
+              <textarea
+                id="q-brief"
+                rows={inHouse ? 3 : 2}
+                value={brief}
+                placeholder={inHouse ? 'What you are making, and why — the idea as you see it today.' : undefined}
+                onChange={(e) => setBrief(e.target.value)}
+              />
+              <div className="hint">
+                {inHouse
+                  ? 'Worth two lines: it is what you will want to read when you come back to it in a month. You can change it on the project.'
+                  : 'Two lines in plain words. The client sees them on the quote as the scope, and the project needs them before it can leave Intake.'}
+              </div>
+            </div>
             {inHouse && (
               <div className="fld" style={{ marginTop: 10 }}>
                 <label className="lbl" htmlFor="q-within">
-                  Piece of a series
+                  Piece of a series (optional)
                 </label>
                 <select id="q-within" value={within} onChange={(e) => setWithin(e.target.value)}>
                   <option value="">None — it stands on its own</option>
@@ -1080,27 +1098,16 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                     ))}
                 </select>
                 <div className="hint">
-                  For a piece of something bigger — Maui inside BathyTopo › Hawaiian Islands. It
-                  moves through its own stages and keeps its own costs; the series adds them up.
+                  For a piece of something bigger, like Maui inside BathyTopo › Hawaiian Islands. It keeps its own
+                  stages and costs; the series adds them up.
                 </div>
               </div>
             )}
-            <div className="fld" style={{ marginTop: 10 }}>
-              <label className="lbl" htmlFor="q-brief">
-                {inHouse ? 'The idea' : 'What they asked for'}
+            <div className="fld" style={{ marginTop: 10, maxWidth: 260 }}>
+              <label className="lbl" htmlFor="q-need">
+                {inHouse ? 'Aiming to finish by (optional)' : 'Needed by'}
               </label>
-              <textarea
-                id="q-brief"
-                rows={inHouse ? 3 : 2}
-                value={brief}
-                placeholder={inHouse ? 'What you are making, and why — the idea as you see it today.' : undefined}
-                onChange={(e) => setBrief(e.target.value)}
-              />
-              <div className="hint">
-                {inHouse
-                  ? 'Optional, and editable on the project. Worth two lines: it is what you will want to read when you come back to it in a month.'
-                  : "Two lines you can re-read in three weeks. It is also the first thing the project's intake gate checks for."}
-              </div>
+              <input id="q-need" type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} />
             </div>
           </div>
           {/* A quote, an asset to price and a deposit mean nothing for the
@@ -1136,14 +1143,7 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                   key={v}
                   type="button"
                   aria-pressed={input.assetOrigin === v}
-                  onClick={() =>
-                    setInput((s) => ({
-                      ...s,
-                      assetOrigin: v,
-                      designQty:
-                        v === 'fix' ? (s.designBilling === 'flat' ? 250 : 2) : s.designQty,
-                    }))
-                  }
+                  onClick={() => chooseAsset(v)}
                 >
                   {label}
                 </button>
@@ -1371,47 +1371,9 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                 listStyle: 'none',
               }}
             >
-              More options — contact details, billing style, discounts
+              More options — how design is billed, a flat price, a discount
             </summary>
             <div style={{ padding: '0 14px 14px' }}>
-              <div className="grid2" style={{ marginTop: 10 }}>
-                <div className="fld">
-                  <label className="lbl" htmlFor="q-contact">
-                    Contact
-                  </label>
-                  <input
-                    id="q-contact"
-                    value={contact}
-                    onChange={(e) => setContact(e.target.value)}
-                    placeholder="Ray Q. — ops lead"
-                  />
-                </div>
-                <div className="fld">
-                  <label className="lbl" htmlFor="q-email">
-                    Email
-                  </label>
-                  <input id="q-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-                </div>
-              </div>
-              <div className="grid2" style={{ marginTop: 10 }}>
-                <div className="fld">
-                  <label className="lbl" htmlFor="q-phone">
-                    Phone
-                  </label>
-                  <input id="q-phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
-                </div>
-                <div className="fld">
-                  <label className="lbl" htmlFor="q-how">
-                    How they found us
-                  </label>
-                  <select id="q-how" value={source} onChange={(e) => setSource(e.target.value)}>
-                    {SOURCES.map((s) => (
-                      <option key={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
                 {q.needsDesign && (
                   <div style={{ marginTop: 14 }}>
                   <div className="seg" role="group" aria-label="How design is billed" style={{ marginBottom: 12 }}>
@@ -1425,13 +1387,7 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
                         key={v}
                         type="button"
                         aria-pressed={input.designBilling === v}
-                        onClick={() =>
-                          setInput((s) => ({
-                            ...s,
-                            designBilling: v,
-                            designQty: v === 'flat' ? 600 : 6,
-                          }))
-                        }
+                        onClick={() => billDesign(v)}
                       >
                         {label}
                       </button>
@@ -1479,12 +1435,61 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
           </details>
           </>
           )}
-          {inHouse && (
-            <div className="hint" style={{ margin: 0 }}>
-              Sliced files, parts and runs go on the project once it is started — drop the first plate
-              on its parts list.
+          {/* The form is read top to bottom and ends on its button, like the
+              project page (Chach, 22 Dec 2026). When the button is off, what
+              is missing is a click away. */}
+          <div className="pane" style={{ margin: 0 }} data-testid="intake-finish">
+            <h3>{canSave ? (reviseJobId ? 'Ready to save?' : 'Ready to start?') : 'Before you can start'}</h3>
+            {!canSave && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                {!inHouse && !client.trim() && (
+                  <button type="button" className="btn sm" onClick={() => goTo('q-client')}>
+                    Say who the client is ↑
+                  </button>
+                )}
+                {!title.trim() && (
+                  <button type="button" className="btn sm" onClick={() => goTo('q-title')}>
+                    {inHouse ? 'Name it ↑' : 'Give the project a title ↑'}
+                  </button>
+                )}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              {reviseJobId ? (
+                <>
+                  <button type="button" className="btn primary" onClick={() => persist('send')} disabled={saving !== 'idle' || !canSave}>
+                    {saving === 'send' ? 'Preparing…' : 'Save revision as PDF'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => persist('draft')} disabled={saving !== 'idle' || !canSave}>
+                    {saving === 'draft' ? 'Saving…' : 'Save revision'}
+                  </button>
+                </>
+              ) : inHouse ? (
+                <button type="button" className="btn primary" onClick={() => persist('inhouse')} disabled={saving !== 'idle' || !canSave}>
+                  {saving === 'inhouse' ? 'Starting…' : 'Start it'}
+                </button>
+              ) : (
+                <>
+                  <button type="button" className="btn primary" onClick={() => persist('intake')} disabled={saving !== 'idle' || !canSave}>
+                    {saving === 'intake' ? 'Starting…' : 'Start the project'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => persist('send')} disabled={saving !== 'idle' || !canSave}>
+                    {saving === 'send' ? 'Preparing…' : 'Start it and open the quote PDF'}
+                  </button>
+                  <button type="button" className="btn" onClick={() => persist('draft')} disabled={saving !== 'idle' || !canSave}>
+                    {saving === 'draft' ? 'Saving…' : 'Save draft'}
+                  </button>
+                </>
+              )}
             </div>
-          )}
+            <div className="hint" style={{ marginTop: 8 }}>
+              {reviseJobId
+                ? 'Both save the next version of the quote. The PDF is yours to send; Guma does not email anything.'
+                : inHouse
+                  ? 'Next, drop your sliced files under Plates and prints on the project.'
+                  : 'A draft keeps the price and stays off the board. The quote PDF locks in today’s rates, and it is yours to send; Guma does not email anything.'}
+            </div>
+          </div>
         </div>
 
         {/* --------------------------------------------------- right column */}
@@ -1760,8 +1765,7 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
               ))}
             </div>
             <div className="hint">
-              Every one of these is a row in the database, edited on the Shop settings screen. Sending the quote freezes
-              this set onto it.
+              Change any of these in Settings. Making the quote PDF locks this set onto it.
             </div>
           </div>
         </div>

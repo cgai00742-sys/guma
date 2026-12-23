@@ -449,7 +449,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
             to="/projects?view=list&show=drafts"
             className="chip"
             style={{ textDecoration: 'none', marginLeft: 'auto' }}
-            title="Saved prices that have not been taken in. They are not on the board on purpose."
+            title="Saved prices for projects that have not been started. They are not on the board on purpose."
           >
             {drafts} draft{drafts === 1 ? '' : 's'} →
           </Link>
@@ -561,7 +561,7 @@ function Card({
   onCyclePriority: () => void
 }) {
   const sev = worstTone(job.flags)
-  const gateShort = job.gateTotal > 0 ? `gate ${job.gateDone}/${job.gateTotal}` : 'delivered'
+  const gateShort = job.gateTotal > 0 ? `${job.gateDone} of ${job.gateTotal} done` : 'delivered'
 
   return (
     <article

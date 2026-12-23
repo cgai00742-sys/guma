@@ -196,7 +196,7 @@ describe('the form is kept while you step away (CG, 5 Nov)', () => {
     await user.click(await screen.findByRole('button', { name: /someone is paying/i }))
     await user.type(screen.getByLabelText(/^client/i), 'Sakman Mario')
     await user.type(screen.getByLabelText(/project title/i), 'Brackets')
-    await user.click(screen.getByRole('button', { name: /^intake/i }))
+    await user.click(screen.getByRole('button', { name: /^start the project$/i }))
     await waitFor(() => expect(currentDb.sqlite.prepare('select count(*) as n from jobs').get()).toEqual({ n: 1 }))
     cleanup()
     await renderIntake(ctx)

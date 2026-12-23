@@ -521,7 +521,7 @@ describe('a master program — BathyTopo', () => {
     await renderProject(bathy, ctx)
     await screen.findByText('BathyTopo')
     expect(screen.queryByText(/Saved as a draft/i)).toBeNull()
-    expect(screen.queryByRole('button', { name: /take it into intake/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /start the project/i })).toBeNull()
   })
 
   it('builds BathyTopo › Hawaiian Islands › Maui from the Series screen', async () => {

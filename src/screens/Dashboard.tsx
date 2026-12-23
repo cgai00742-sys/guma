@@ -243,8 +243,7 @@ export default function Dashboard({ ctx }: { ctx: ShopContext }) {
             <Row label="Balances not received" value={money(s.balanceOwed)} tone={s.balanceOwed > 0 ? 'crit' : ''} />
             <Row label="Your own work, done" value={`${s.inHouseDelivered} project${s.inHouseDelivered === 1 ? '' : 's'}`} />
             <div className="hint" style={{ marginTop: 8 }}>
-              Owed is derived from payments, which are append-only — a refund is a row, never an
-              edit. <Link to="/projects">Open the board</Link> to chase anything here.
+              Counted from the payments you have recorded. <Link to="/projects">Open the board</Link> to chase anything here.
             </div>
           </div>
         </section>

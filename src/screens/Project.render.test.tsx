@@ -179,7 +179,7 @@ describe('a draft that has not been taken in', () => {
     expect(screen.getByText(/not on the pipeline board/i)).toBeDefined()
     // Two of them, top and footer, so it is reachable without scrolling
     // whichever end of a long project page you are at.
-    const takeIn = screen.getAllByRole('button', { name: /take it into intake/i })
+    const takeIn = screen.getAllByRole('button', { name: /start the project/i })
     expect(takeIn.length).toBeGreaterThan(0)
     expect(takeIn.every((b) => !(b as HTMLButtonElement).disabled)).toBe(true)
   })
@@ -189,9 +189,9 @@ describe('a draft that has not been taken in', () => {
     await renderProject(jobId, ctx)
     const user = userEvent.setup()
 
-    await user.click(screen.getAllByRole('button', { name: /take it into intake/i })[0])
+    await user.click(screen.getAllByRole('button', { name: /start the project/i })[0])
     await waitFor(() =>
-      expect(screen.queryAllByRole('button', { name: /take it into intake/i })).toHaveLength(0),
+      expect(screen.queryAllByRole('button', { name: /start the project/i })).toHaveLength(0),
     )
     expect(screen.getAllByRole('button', { name: /move to/i }).length).toBeGreaterThan(0)
   })

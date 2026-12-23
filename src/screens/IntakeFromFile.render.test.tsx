@@ -146,7 +146,7 @@ describe('pricing a new project from its sliced file', () => {
     // The hand-typed fields are gone while the lines are the print.
     expect(screen.queryByLabelText(/^print time per part/i)).toBeNull()
 
-    await user.click(screen.getByRole('button', { name: /^intake/i }))
+    await user.click(screen.getByRole('button', { name: /^start the project$/i }))
 
     await waitFor(() => {
       const b = currentDb.sqlite

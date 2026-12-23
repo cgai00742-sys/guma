@@ -233,7 +233,7 @@ export default function Jobs({ ctx, viewSwitch }: { ctx: ShopContext; viewSwitch
             : query
               ? `No project matches “${query}”. It may be under a different filter — try Everything.`
               : show === 'drafts'
-                ? 'No drafts. A draft is a project saved without being taken in — priced and findable, but kept off the board.'
+                ? 'No drafts. A draft is a project saved without being started: priced and findable, but kept off the board.'
                 : show === 'live'
                   ? 'Nothing on the board. Everything saved so far is still a draft — switch to Drafts to take one in.'
                   : 'Nothing matches.'}
@@ -281,7 +281,7 @@ export default function Jobs({ ctx, viewSwitch }: { ctx: ShopContext; viewSwitch
                   <th>Project</th>
                   <th>Stage</th>
                   <th>Flags</th>
-                  <th className="r">Gate</th>
+                  <th className="r">Checks done</th>
                   <th>Quote</th>
                   <th className="r">Total</th>
                   <th className="r">Owed</th>
@@ -321,7 +321,7 @@ export default function Jobs({ ctx, viewSwitch }: { ctx: ShopContext; viewSwitch
                               color: 'var(--warn)',
                               borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)',
                             }}
-                            title="Saved but not taken in, so it is not on the board."
+                            title="Saved but not started, so it is not on the board."
                           >
                             Draft
                           </span>

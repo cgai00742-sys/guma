@@ -1436,11 +1436,11 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
             <div style={{ fontWeight: 600, color: 'var(--txt)' }}>Saved as a draft</div>
             <div style={{ fontSize: 12, color: 'var(--txt-2)', marginTop: 2 }}>
               Priced and saved, but not on the pipeline board and not counted as work you have
-              agreed to. Take it in when it becomes real.
+              agreed to. Start it when it becomes real.
             </div>
           </div>
           <button type="button" className="btn primary" disabled={busy} onClick={() => void takeIn()}>
-            Take it into Intake →
+            Start the project
           </button>
         </div>
       )}
@@ -1475,7 +1475,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 left
                   ? `${label(p)} — advanced past with items still open. Click to see which.`
                   : i < here
-                    ? `${label(p)} — cleared. Click to review its gate.`
+                    ? `${label(p)} — done. Click to see its checklist.`
                     : i === here
                       ? `${label(p)} — where this project is now.`
                       : `${label(p)} — not reached yet. Click to see what it will ask for.`
@@ -1607,7 +1607,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
                 <summary className="sechead">
                   <h4>{label(p)}</h4>
                   <span className={`secstat ${g.blocked ? 'warn' : 'ok'}`}>
-                    {g.total === 0 ? 'no gate' : `${g.done} of ${g.total} cleared`}
+                    {g.total === 0 ? 'nothing to check' : `${g.done} of ${g.total} done`}
                     {skipped > 0 ? ` · ${skipped} skipped` : ''}
                   </span>
                 </summary>
@@ -1888,7 +1888,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
               : `Phase: ${label(detail.phase)}. It keeps taking plates until you archive it.`
             : !isDraft
               ? `Phase: ${label(detail.phase)}.`
-              : 'A draft has no gate to clear — nothing is being tracked against it until it is taken in.'}
+              : 'A draft has no checklist yet. It gets one when you start the project.'}
         </span>
         <span style={{ marginLeft: 'auto' }} />
         <PrioritySelect
@@ -1943,7 +1943,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
             title="Puts it on the board at Intake and starts the gates."
             onClick={() => void takeIn()}
           >
-            Take it into Intake →
+            Start the project
           </button>
         )}
       </div>

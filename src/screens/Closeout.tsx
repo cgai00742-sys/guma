@@ -27,7 +27,7 @@ import { failureLine, failureSummary } from '../lib/failures'
 import PdfButtons from '../components/PdfButtons'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { PHASE_LABEL, phaseLabel } from '../lib/gates'
+import { PHASE_LABEL, phaseIndex, phaseLabel } from '../lib/gates'
 import { buildComparison } from '../lib/actuals'
 import {
   PART_STATUS_LABEL,
@@ -180,6 +180,16 @@ export function CloseoutDocument({
   const delivered = detail.facts.deliveryOn
   // The shop's own work: no client, no handover, no "delivered" (CG, 13 Oct).
   const mine = detail.facts.kind === 'inhouse'
+  // The client copy keeps the steps forward and nothing else: the notes, the
+  // lessons and the reasons a project went back are the shop's own.
+  const story =
+    showCosts || mine
+      ? detail.events
+      : detail.events.filter(
+          (e) =>
+            e.kind === 'phase_change' &&
+            phaseIndex(e.toPhase ?? 'intake', detail.facts.kind) > phaseIndex(e.fromPhase ?? 'intake', detail.facts.kind),
+        )
 
   return (
     <doc-page size={paperFor(ctx.shop)} margin="18mm">
@@ -453,9 +463,9 @@ export function CloseoutDocument({
         </Block>
       )}
 
-      {detail.events.length > 0 && (
+      {story.length > 0 && (
         <Block title="How it went">
-          {detail.events
+          {story
             .slice()
             .reverse()
             .map((e) => (

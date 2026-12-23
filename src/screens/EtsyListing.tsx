@@ -225,20 +225,28 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
   )
 
   return (
-    <div className="pane" style={{ margin: '10px 0 4px' }} aria-label="Etsy listing">
-      <h3 style={{ display: 'flex', gap: 10, alignItems: 'baseline' }}>
-        Etsy listing
+    // Folded: a product is opened to sell one far more often than to edit
+    // its listing, and this form is longer than everything else on the page.
+    <details className="pane" style={{ margin: '10px 0 4px' }} aria-label="Etsy listing">
+      <summary style={{ display: 'flex', gap: 10, alignItems: 'baseline', cursor: 'pointer' }}>
+        <b style={{ fontSize: 13 }}>▸ Etsy listing</b>
         <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--txt-3)' }}>
           {p.etsy_listing_id ? `#${p.etsy_listing_id} · ${p.etsy_state}` : 'not on Etsy yet'}
           {p.etsy_last_synced_at ? ` · synced ${new Date(p.etsy_last_synced_at).toLocaleString()}` : ''}
+          {dirty ? ' · unsaved changes' : problems.length > 0 && p.etsy_state !== 'active' ? ` · ${problems.length} thing${problems.length === 1 ? '' : 's'} to fill in` : ''}
         </span>
-      </h3>
+      </summary>
       {error && <div className="alert" style={{ marginBottom: 8 }}><span style={{ whiteSpace: 'pre-wrap' }}>{error}</span></div>}
       {note && <div className="hint" role="status" style={{ marginBottom: 8 }}>{note}</div>}
 
       <div className="fld">
         <label className="lbl" htmlFor={`el-title-${p.id}`}>Title <span style={{ color: [...form.listing_title].length > TITLE_MAX ? 'var(--neg)' : 'var(--txt-3)' }}>{[...form.listing_title].length}/{TITLE_MAX}</span></label>
         <input id={`el-title-${p.id}`} value={form.listing_title} onChange={(e) => set('listing_title', e.target.value)} placeholder={p.name} />
+      </div>
+      {/* Before the description: these two decide which texts it must carry. */}
+      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 8, fontSize: 13 }}>
+        <label><input type="checkbox" checked={form.has_magnets} onChange={(e) => set('has_magnets', e.target.checked)} /> Has magnets</label>
+        <label><input type="checkbox" checked={form.uses_copernicus} onChange={(e) => set('uses_copernicus', e.target.checked)} /> Made from Copernicus data</label>
       </div>
       <div className="fld" style={{ marginTop: 8 }}>
         <label className="lbl" htmlFor={`el-desc-${p.id}`}>Description</label>
@@ -301,8 +309,6 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
         </div>
       </div>
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 8, fontSize: 13 }}>
-        <label><input type="checkbox" checked={form.has_magnets} onChange={(e) => set('has_magnets', e.target.checked)} /> Has magnets</label>
-        <label><input type="checkbox" checked={form.uses_copernicus} onChange={(e) => set('uses_copernicus', e.target.checked)} /> Made from Copernicus data</label>
         <label><input type="checkbox" checked={form.made_to_order} onChange={(e) => set('made_to_order', e.target.checked)} /> Made to order</label>
         {form.made_to_order ? (
           <label>Quantity to offer <input type="number" min="0" style={{ width: 70 }} value={form.listing_quantity} onChange={(e) => set('listing_quantity', e.target.value)} /></label>
@@ -316,8 +322,8 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
         {select('etsy_readiness_state_id', conn?.readiness_states ?? [], 'Processing profile')}
         {select('etsy_return_policy_id', conn?.return_policies ?? [], 'Return policy')}
         <div className="fld">
-          <label className="lbl" htmlFor={`el-tax-${p.id}`}>Etsy category (taxonomy id)</label>
-          <input id={`el-tax-${p.id}`} value={form.etsy_taxonomy_id} onChange={(e) => set('etsy_taxonomy_id', e.target.value.trim())} placeholder="Claude finds it with guma_etsy_taxonomy_search" />
+          <label className="lbl" htmlFor={`el-tax-${p.id}`}>Etsy category number</label>
+          <input id={`el-tax-${p.id}`} value={form.etsy_taxonomy_id} onChange={(e) => set('etsy_taxonomy_id', e.target.value.trim())} placeholder="Ask Claude to find it" />
         </div>
       </div>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8, fontSize: 13, alignItems: 'center' }}>
@@ -406,6 +412,6 @@ export default function EtsyListing({ ctx, productId, unitCost, onChanged }: { c
           </table>
         </details>
       )}
-    </div>
+    </details>
   )
 }
