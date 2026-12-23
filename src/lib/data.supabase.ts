@@ -25,6 +25,8 @@ import { round2, type MaterialRef, type PrinterRef } from './pricing'
 import { feeFor } from './selling'
 import type { EquipmentInput, EquipmentRow, EquipmentUseInput, HardwareInput, HardwareRow, HardwareUseInput, HardwareUseRow, JobExtras } from './data.types'
 import { validateEquipment, validateHardware } from './data.types'
+import { UNPRICED_QUOTE, checkMediaKinds, clientHasShelfPieces, mergeHolds, stillOnEtsy } from './data.types'
+import { todayISO } from './dates'
 import { matchShelfPhotos as pickShelfPhotos } from './shelfPhotos'
 import { changeCopies, copyList, countsOf, describeCopiesChange, movable, moveStates, plateCopies, queuedCopies, movedCopies, planMerge, renumberCopies, setStates, statesOf, statusOf } from './copies'
 import { decodeProgress, encodeProgress, type ProgressPoint } from './gcodeWalk'
@@ -393,6 +395,9 @@ export async function deleteClient(shopId: string, clientId: string): Promise<vo
         'to, or rename the client instead.',
     )
   }
+  const { count: shelf, error: shelfErr } = await supabase.from('sales').select('id', { count: 'exact', head: true }).eq('client_id', clientId)
+  if (shelfErr) throw shelfErr
+  if (shelf) throw new Error(clientHasShelfPieces(shelf))
   const { error } = await supabase.from('clients').delete().eq('id', clientId).eq('shop_id', shopId)
   if (error) throw error
 }
@@ -1434,6 +1439,8 @@ export async function setGateItem(
       note,
       actor_id: actorId,
       at: new Date().toISOString(),
+      // See data.local.ts: done for real ends an older skip.
+      ...(checked ? { skipped: null } : {}),
     },
     { onConflict: 'job_id,phase,item_key' },
   )
@@ -1593,7 +1600,7 @@ export async function listClients(shopId: string): Promise<ClientRow[]> {
       lastActivity: last,
       shelfPieces: ((c.sales ?? []) as any[]).reduce((t, s) => t + Number(s.units), 0),
       checkIns: ((c.sales ?? []) as any[]).filter((s) =>
-        checkInDue({ kind: s.kind ?? 'sale', client_id: c.id, sold_on: String(s.sold_on), followed_up_on: s.followed_up_on ?? null }, new Date().toISOString().slice(0, 10)),
+        checkInDue({ kind: s.kind ?? 'sale', client_id: c.id, sold_on: String(s.sold_on), followed_up_on: s.followed_up_on ?? null }, todayISO()),
       ).length,
       marketingOk: c.marketing_ok === true,
       marketingOkOn: c.marketing_ok_on ?? null,
@@ -1613,6 +1620,18 @@ export async function updateClientRecord(
     if (key in input) row[key] = (input as Record<string, unknown>)[key] ?? null
   }
   if (Object.keys(row).length === 0) return
+  if ('name' in input) {
+    const name = (input.name ?? '').trim()
+    if (!name) throw new Error('A client needs a name.')
+    row.name = name
+    // See data.local.ts: only when the name is changing.
+    const { data: all, error: nErr } = await supabase.from('clients').select('id, name').eq('shop_id', shopId).eq('system', false)
+    if (nErr) throw nErr
+    const same = (x: { name: unknown }) => String(x.name).toLowerCase() === name.toLowerCase()
+    const mine = (all ?? []).find((x) => x.id === clientId)
+    if (mine && !same(mine) && (all ?? []).some((x) => x.id !== clientId && same(x)))
+      throw new Error(`You already have a client called "${name}". Two clients with one name is how a balance owed goes missing.`)
+  }
   const { error } = await supabase
     .from('clients')
     .update(row)
@@ -2202,7 +2221,7 @@ export async function takeBackPlaced(shopId: string, runIds: string[]): Promise<
     const { data: b } = await supabase.from('batches').select('units_made').eq('id', batchId).maybeSingle()
     const left = Number((b as any)?.units_made ?? 0) - ids.length
     if (left <= 0) {
-      await supabase.from('assemblies').update({ status: 'open', batch_id: null, done_at: null }).eq('batch_id', batchId).eq('shop_id', shopId)
+      await reopenAssembliesOf(shopId, batchId)
       const { error: dErr } = await supabase.from('batches').delete().eq('id', batchId).eq('shop_id', shopId)
       if (dErr) throw dErr
     } else {
@@ -3079,13 +3098,14 @@ export async function setQuoteStatus(
 ): Promise<void> {
   const { data: quote, error: readErr } = await supabase
     .from('quotes')
-    .select('job_id, status, sent_at')
+    .select('job_id, status, sent_at, total')
     .eq('id', quoteId)
     .eq('shop_id', shopId)
     .single()
   if (readErr) throw readErr
   if (!quote) throw new Error('That quote no longer exists.')
   if (quote.status === status) return
+  if ((status === 'sent' || status === 'accepted') && quote.total == null) throw new Error(UNPRICED_QUOTE)
 
   const now = new Date().toISOString()
   const row: Record<string, unknown> = { status }
@@ -3281,8 +3301,8 @@ export async function saveProduct(shopId: string, next: ProductInput): Promise<s
 }
 
 export async function saveBatch(shopId: string, next: BatchInput): Promise<string> {
-  if (!Number.isFinite(next.unitsMade) || next.unitsMade < 1) {
-    throw new Error('A batch is at least one unit.')
+  if (!Number.isInteger(next.unitsMade) || next.unitsMade < 1) {
+    throw new Error('A batch is at least one unit, in whole pieces.')
   }
   if (!Number.isFinite(next.unitCost) || next.unitCost < 0) {
     throw new Error('A unit cost cannot be negative.')
@@ -3372,7 +3392,7 @@ export async function recolorPieces(shopId: string, batchId: string, units: numb
   if (!Number.isInteger(units) || units < 1) throw new Error('Pick at least one piece.')
   const { data: b, error: bErr } = await supabase
     .from('batches')
-    .select('product_id, job_id, units_made, unit_cost, made_on, note, color_id')
+    .select('product_id, job_id, units_made, unit_cost, made_on, note, label, color_id')
     .eq('id', batchId)
     .eq('shop_id', shopId)
     .maybeSingle()
@@ -3397,6 +3417,7 @@ export async function recolorPieces(shopId: string, batchId: string, units: numb
       unit_cost: b.unit_cost,
       made_on: b.made_on,
       note: b.note,
+      label: b.label,
       color_id: colorId,
     })
     .select('id')
@@ -3498,7 +3519,7 @@ export async function listSales(shopId: string, batchId?: string): Promise<SaleR
 }
 
 export async function recordSale(shopId: string, next: SaleInput): Promise<string> {
-  if (!Number.isFinite(next.units) || next.units < 1) throw new Error('A sale is at least one unit.')
+  if (!Number.isInteger(next.units) || next.units < 1) throw new Error('A sale is at least one unit, in whole pieces.')
   // See data.local.ts.
   const kind = next.kind ?? 'sale'
   if (kind === 'reserved' && !next.person?.name?.trim())
@@ -3579,7 +3600,7 @@ export async function resolvePerson(shopId: string, input: PersonInput): Promise
     .eq('system', false)
   if (error) throw error
   const hit = findPerson((people ?? []) as { id: string; name: string; email: string | null; phone: string | null; marketing_ok: boolean }[], p)
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayISO()
   if (hit) {
     const patch: Record<string, unknown> = {}
     if (!hit.email && p.email) patch.email = p.email
@@ -3677,7 +3698,7 @@ export async function listClientShelf(shopId: string, clientId: string): Promise
 export async function setMarketingOk(shopId: string, clientId: string, ok: boolean): Promise<void> {
   const { error } = await supabase
     .from('clients')
-    .update({ marketing_ok: ok, marketing_ok_on: new Date().toISOString().slice(0, 10) })
+    .update({ marketing_ok: ok, marketing_ok_on: todayISO() })
     .eq('id', clientId)
     .eq('shop_id', shopId)
   if (error) throw error
@@ -4226,7 +4247,7 @@ export async function setStockHolds(
   actorId: string | null,
   holds: StockHoldInput[],
 ): Promise<void> {
-  const clean = holds.filter((h) => Number.isFinite(h.units) && h.units > 0)
+  const clean = mergeHolds(holds)
   const { data: mats, error: mErr } = await supabase.from('materials').select('id, name, unit').eq('shop_id', shopId)
   if (mErr) throw mErr
   for (const h of clean) {
@@ -4474,6 +4495,9 @@ export async function finishAssembly(
     per_unit: Number(h.per_unit),
     unit_cost: Number((Array.isArray(h.hardware_items) ? h.hardware_items[0] : h.hardware_items)?.unit_cost ?? 0),
   }))
+  // See data.local.ts: written fresh, so finishing twice counts them once.
+  const { error: cErr } = await supabase.from('hardware_use').delete().eq('assembly_id', assemblyId).eq('shop_id', shopId).eq('source', 'assembly')
+  if (cErr) throw cErr
   if (hwRows.length) {
     const { error: wErr } = await supabase.from('hardware_use').insert(
       hwRows.map((h) => ({ shop_id: shopId, job_id: a.job_id, item_id: h.item_id, qty: h.per_unit, unit_cost: h.unit_cost, source: 'assembly', assembly_id: assemblyId, note: `In ${a.name}` })),
@@ -4502,6 +4526,18 @@ export async function finishAssembly(
   return batchId ? { batchId } : {}
 }
 
+/** See data.local.ts: its hardware goes back when the assembly reopens. */
+async function reopenAssembliesOf(shopId: string, batchId: string): Promise<void> {
+  const { data, error } = await supabase.from('assemblies').select('id').eq('batch_id', batchId).eq('shop_id', shopId)
+  if (error) throw error
+  const ids = (data ?? []).map((a) => String(a.id))
+  if (!ids.length) return
+  const { error: hErr } = await supabase.from('hardware_use').delete().in('assembly_id', ids).eq('shop_id', shopId).eq('source', 'assembly')
+  if (hErr) throw hErr
+  const { error: aErr } = await supabase.from('assemblies').update({ status: 'open', batch_id: null, done_at: null }).in('id', ids).eq('shop_id', shopId)
+  if (aErr) throw aErr
+}
+
 export async function deleteAssembly(shopId: string, assemblyId: string): Promise<void> {
   const { data: a, error } = await supabase.from('assemblies').select('status').eq('id', assemblyId).eq('shop_id', shopId).maybeSingle()
   if (error) throw error
@@ -4525,12 +4561,7 @@ export async function deleteBatch(shopId: string, batchId: string): Promise<void
     .eq('batch_id', batchId)
     .eq('shop_id', shopId)
   if (e1) throw e1
-  const { error: e2 } = await supabase
-    .from('assemblies')
-    .update({ status: 'open', batch_id: null, done_at: null })
-    .eq('batch_id', batchId)
-    .eq('shop_id', shopId)
-  if (e2) throw e2
+  await reopenAssembliesOf(shopId, batchId)
   const { error: e3 } = await supabase.from('batches').delete().eq('id', batchId).eq('shop_id', shopId)
   if (e3) throw e3
 }
@@ -4540,6 +4571,11 @@ export async function deleteProduct(shopId: string, productId: string): Promise<
   const { count, error } = await supabase.from('batches').select('id', { count: 'exact', head: true }).eq('product_id', productId)
   if (error) throw error
   if ((count ?? 0) > 0) throw new Error('Take its batches off the shelf first.')
+  const { data: p, error: pErr } = await supabase.from('products').select('etsy_listing_id, etsy_state').eq('id', productId).eq('shop_id', shopId).maybeSingle()
+  if (pErr) throw pErr
+  const [line] = await linesOfProduct(shopId, productId)
+  const why = stillOnEtsy(p, line?.name ?? null)
+  if (why) throw new Error(why)
   const { error: dErr } = await supabase.from('products').delete().eq('id', productId).eq('shop_id', shopId)
   if (dErr) throw dErr
 }
@@ -4708,6 +4744,14 @@ export async function mergeParts(
     if (r.id !== keep.id) {
       const { error: sErr } = await supabase.from('slice_sections').update({ part_id: keep.id }).eq('part_id', r.id)
       if (sErr) throw sErr
+      // See data.local.ts: its magnets come along.
+      const { data: hw, error: hErr } = await supabase.from('part_hardware').select('part_id, item_id, per_copy').in('part_id', [keep.id, r.id])
+      if (hErr) throw hErr
+      for (const h of ((hw ?? []) as any[]).filter((x) => x.part_id === r.id)) {
+        const had = Number((hw as any[]).find((x) => x.part_id === keep.id && x.item_id === h.item_id)?.per_copy ?? 0)
+        const { error: mErr } = await supabase.from('part_hardware').upsert({ part_id: keep.id, item_id: h.item_id, per_copy: Math.max(had, Number(h.per_copy)) }, { onConflict: 'part_id,item_id' })
+        if (mErr) throw mErr
+      }
     }
   }
   const n = countsOf(states)
@@ -5144,11 +5188,11 @@ export async function saveProductListing(shopId: string, productId: string | nul
 
 /** See data.local.ts's setProductMedia. */
 export async function setProductMedia(shopId: string, productId: string, media: { kind: ProductMediaKind; path: string }[]): Promise<void> {
+  checkMediaKinds(media)
   must(await supabase.from('product_media').delete().eq('product_id', productId).eq('shop_id', shopId))
   const rows = media
     .filter((m) => String(m.path ?? '').trim())
     .map((m, i) => {
-      if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
       return { shop_id: shopId, product_id: productId, kind: m.kind, path: m.path.trim(), sort: i + 1 }
     })
   if (rows.length) must(await supabase.from('product_media').insert(rows))
@@ -5315,12 +5359,12 @@ export async function saveProductLine(shopId: string, lineId: string | null, pat
 
 /** See data.local.ts's setProductLineMedia. */
 export async function setProductLineMedia(shopId: string, lineId: string, media: { kind: ProductMediaKind; path: string; etsy_image_id?: string | null }[]): Promise<void> {
+  checkMediaKinds(media)
   const before = await hostedLineMedia(shopId, lineId)
   must(await supabase.from('product_line_media').delete().eq('line_id', lineId).eq('shop_id', shopId))
   const rows = media
     .filter((m) => String(m.path ?? '').trim())
     .map((m, i) => {
-      if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
       const path = m.path.trim()
       const kept = m.etsy_image_id !== undefined ? m.etsy_image_id : (before.find((b) => b.kind === m.kind && b.path === path)?.etsy_image_id ?? null)
       return { shop_id: shopId, line_id: lineId, kind: m.kind, path, sort: i + 1, etsy_image_id: kept }
@@ -5364,7 +5408,8 @@ export async function saveLineMember(shopId: string, lineId: string, m: LineMemb
     photo_path: (m.photo_path ?? '').trim() || null,
   }
   if (m.id) {
-    must(await supabase.from('product_line_members').update(row).eq('id', m.id).eq('line_id', lineId).eq('shop_id', shopId))
+    const hit = must(await supabase.from('product_line_members').update(row).eq('id', m.id).eq('line_id', lineId).eq('shop_id', shopId).select('id')) as { id: string }[] | null
+    if (!hit?.length) throw new Error(`No member ${m.id} in this line.`)
     return m.id
   }
   const made = must(await supabase.from('product_line_members').insert({ shop_id: shopId, line_id: lineId, ...row }).select('id').single()) as { id: string }

@@ -37,6 +37,8 @@
 import * as local from '../data.local'
 import { priceQuote, makeMoney, type QuoteInputs } from '../pricing'
 import {
+  JOB_PHASES,
+  WORK_KINDS,
   toRateSet,
   type InboxRow,
   type JobPhase,
@@ -44,7 +46,7 @@ import {
   type ShopContext,
   type WorkKind,
 } from '../data.types'
-import { GATES, flagsFor, gateStatus, nextPhase, phaseLabel } from '../gates'
+import { flagsFor, gatesFor, gateStatus, nextPhase, phaseLabel } from '../gates'
 import { todayISO } from '../dates'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
@@ -106,11 +108,19 @@ export const writeRefusals = [
 ] as const
 
 const str = (d: string) => ({ type: 'string', description: d })
-const num = (d: string) => ({ type: 'number', description: d })
+/** Nothing Guma is told about is ever below zero. */
+const num = (d: string, max?: number) => ({ type: 'number', description: d, minimum: 0, ...(max == null ? {} : { maximum: max }) })
+/** A count of whole things, one or more. */
+const count = (d: string) => ({ type: 'integer', description: d, minimum: 1 })
+const day = (d: string) => ({ type: 'string', format: 'date', description: d })
+const moment = (d: string) => ({ type: 'string', format: 'date-time', description: d })
 const bool = (d: string) => ({ type: 'boolean', description: d })
-const obj = (props: Record<string, unknown>, required: string[] = []) => ({
+/** `mayBeBlank`: required fields where "" is an answer of its own. */
+const obj = (props: Record<string, any>, required: string[] = [], mayBeBlank: string[] = []) => ({
   type: 'object',
-  properties: props,
+  properties: Object.fromEntries(
+    Object.entries(props).map(([k, p]) => [k, required.includes(k) && !mayBeBlank.includes(k) && p.type === 'string' && !p.enum ? { ...p, minLength: 1 } : p]),
+  ),
   required,
   additionalProperties: false,
 })
@@ -123,12 +133,28 @@ function fmt(ctx: ShopContext) {
   return makeMoney(rates.currency, rates.locale).money
 }
 
-function quoteInputsFrom(a: Record<string, any>): QuoteInputs {
+/** A material or printer that is not the shop's used to price as nothing, and
+ *  the quote came back low with no warning. Retired printers count: a print
+ *  can be recorded on the machine it really ran on. */
+function knownMaterial(ctx: ShopContext, id: unknown) {
+  if (!id) return null
+  const m = ctx.materials.find((x) => x.id === id)
+  if (!m) throw new Error(`No material ${id}. guma_shop lists the materials with their ids.`)
+  return m
+}
+function knownPrinter(ctx: ShopContext, id: unknown) {
+  if (!id) return null
+  const p = ctx.printers.find((x) => x.id === id)
+  if (!p && !ctx.printerRows.some((x) => x.id === id)) throw new Error(`No printer ${id}. guma_shop lists the printers with their ids.`)
+  return p ?? null
+}
+
+function quoteInputsFrom(a: Record<string, any>, revisions: number): QuoteInputs {
   return {
     assetOrigin: a.asset_origin ?? 'model',
     designBilling: a.design_billing ?? 'hourly',
     designQty: Number(a.design_hours ?? 0),
-    revisions: Number(a.revisions ?? 2),
+    revisions: Number(a.revisions ?? revisions),
     quantity: Number(a.quantity ?? 1),
     unitsPerPart: Number(a.material_per_part ?? 0),
     printHrsPerPart: Number(a.print_hours_per_part ?? 0),
@@ -148,8 +174,8 @@ const QUOTE_PROPS = {
   },
   design_billing: { type: 'string', enum: ['hourly', 'flat', 'none'] },
   design_hours: num('Design and modeling hours. Ignored when asset_origin is "ready".'),
-  revisions: num('Revision rounds included.'),
-  quantity: num('How many pieces.'),
+  revisions: num('Revision rounds included. Defaults to the shop\'s own number.'),
+  quantity: count('How many pieces.'),
   material_id: str('Material id from guma_shop. Omit to leave the material line unpriced.'),
   printer_id: str('Printer id from guma_shop.'),
   material_per_part: num('Grams (or mL for resin) of material per single piece.'),
@@ -157,7 +183,7 @@ const QUOTE_PROPS = {
   finishing_hours: num('Total post-processing hours across the whole job.'),
   rush: bool('Applies the shop’s rush surcharge.'),
   flat_each: num('An agreed price per piece. Replaces the material/machine lines entirely.'),
-  discount_pct: num('Percentage off, applied after rush and before tax.'),
+  discount_pct: num('Percentage off, applied after rush and before tax.', 100),
 }
 
 export function buildTools(): ToolDef[] {
@@ -192,13 +218,11 @@ export function buildTools(): ToolDef[] {
       inputSchema: obj(QUOTE_PROPS),
       handler: async (a, ctx) => {
         const rates = toRateSet(ctx.rateCard, ctx.shop)
-        const material = a.material_id
-          ? (ctx.materials.find((m) => m.id === a.material_id) ?? null)
-          : null
-        const printer = a.printer_id
-          ? (ctx.printers.find((p) => p.id === a.printer_id) ?? null)
-          : null
-        const q = priceQuote(quoteInputsFrom(a), rates, material, printer)
+        const material = knownMaterial(ctx, a.material_id)
+        const printer = knownPrinter(ctx, a.printer_id)
+        if (a.printer_id && !printer) throw new Error('That printer is retired, so it cannot be quoted on. Pick one from guma_shop.')
+        // The shop's own number of rounds, as the draft and the app use it.
+        const q = priceQuote(quoteInputsFrom(a, Number(ctx.rateCard.revisions_incl)), rates, material, printer)
         const money = fmt(ctx)
         return {
           lines: q.lines.map((l) => ({ label: l.label, basis: l.basis, amount: l.amount, shown: money(l.amount) })),
@@ -246,7 +270,7 @@ export function buildTools(): ToolDef[] {
         'Every project on the board: stage, client, what it was quoted at, what is still owed, when it is due, its gate progress and its flags. quoted_total is null until a quote has actually been sent — a draft price is a number the shop typed to itself. Flags are derived live and each carries the reason with real numbers in it; quote the reason rather than paraphrasing it.',
       inputSchema: obj({
         include_drafts: bool('Include saved drafts that have not been taken in. Default false.'),
-        phase: str('Only this stage: intake, design, approval, scheduled, build, review, delivered.'),
+        phase: { type: 'string', enum: [...JOB_PHASES], description: 'Only this stage.' },
       }),
       handler: async (a, ctx) => {
         const rows = await local.listJobs(ctx.shop.id)
@@ -341,13 +365,15 @@ export function buildTools(): ToolDef[] {
           brief: str(
             'Two or three sentences in the shop’s words: what they want, in what material, to what tolerance. The intake gate reads this, so write it properly rather than pasting the email.',
           ),
-          needed_by: str('YYYY-MM-DD, if they gave one.'),
+          needed_by: day('YYYY-MM-DD, if they gave one.'),
           ...QUOTE_PROPS,
         },
         ['client_name', 'title'],
       ),
       writes: true,
       handler: async (a, ctx) => {
+        knownMaterial(ctx, a.material_id)
+        if (a.printer_id && !knownPrinter(ctx, a.printer_id)) throw new Error('That printer is retired, so it cannot be quoted on. Pick one from guma_shop.')
         const ref = await local.nextJobRef(ctx.shop.id)
         const saved = await local.saveQuote({
           shopId: ctx.shop.id,
@@ -412,15 +438,29 @@ export function buildTools(): ToolDef[] {
       writes: true,
       handler: async (a, ctx) => {
         const phase = String(a.phase) as JobPhase
-        const item = (GATES[phase] ?? []).find((i) => i.key === a.item_key)
-        if (!item) throw new Error(`No gate item "${a.item_key}" on stage "${a.phase}".`)
-        if (item.auto) {
+        // By the project's own ladder: the shop's own work asks different
+        // things than client work, and its items were refused as unknown.
+        const d = await local.loadProjectDetail(ctx.shop.id, String(a.job_id))
+        const items = gatesFor(phase, d.facts.kind)
+        const item = items.find((i) => i.key === a.item_key)
+        if (!item) throw new Error(`No gate item "${a.item_key}" on stage "${a.phase}". It has: ${items.map((i) => i.key).join(', ') || 'none'}.`)
+        // null means the project's rows cannot say, so a person's answer counts.
+        if (item.auto && item.auto(d.facts) !== null) {
           throw new Error(
             `"${item.label}" is automatic — it reads the project's own rows and cannot be ticked. ${item.fix ?? ''}`.trim(),
           )
         }
         if (item.needsNote && !String(a.note ?? '').trim()) {
           throw new Error(`"${item.label}" needs a note saying what was actually done.`)
+        }
+        if (d.facts.kind === 'inhouse' && item.key === 'made') {
+          // A question with two answers, not a tick: see saleAnswer in Project.tsx.
+          const said = String(a.note ?? '').trim().toLowerCase().replace(/\.$/, '')
+          if (said !== 'for sale' && said !== 'not for sale')
+            throw new Error('"Is this for sale?" needs the person\'s answer as the note: "For sale" or "Not for sale". Ask them; never guess.')
+          const forSale = said === 'for sale'
+          await local.setGateItem(ctx.shop.id, String(a.job_id), ctx.profile.id, phase, item.key, !forSale, forSale ? 'For sale' : 'Not for sale')
+          return { ok: true, ...(forSale ? { note: 'Saved as for sale. This clears once the person sends the pieces to the Shelf in Guma.' } : {}) }
         }
         await local.setGateItem(
           ctx.shop.id,
@@ -470,13 +510,15 @@ export function buildTools(): ToolDef[] {
           hours: num(''),
           outcome: { type: 'string', enum: ['success', 'failed', 'cancelled'] },
           note: str('Required when the outcome is not "success" — say what went wrong.'),
-          when: str('YYYY-MM-DD. Defaults to today.'),
+          when: day('YYYY-MM-DD. Defaults to today.'),
         },
         ['job_id', 'printer_id', 'units', 'hours'],
       ),
       writes: true,
       handler: async (a, ctx) => {
         const outcome = (a.outcome ?? 'success') as RunOutcome
+        knownPrinter(ctx, a.printer_id)
+        knownMaterial(ctx, a.material_id)
         await local.recordPrintRun(ctx.shop.id, String(a.job_id), ctx.profile.id, {
           printerId: String(a.printer_id),
           materialId: a.material_id ?? null,
@@ -496,7 +538,7 @@ export function buildTools(): ToolDef[] {
       description:
         'Log your own hours against a project — design, finishing, admin. This is what makes "what did we actually earn" a real number rather than a guess, because the margin counts your time at the rate you charge for it.',
       inputSchema: obj(
-        { job_id: str(''), kind: str('design | finishing | admin | other'), hours: num(''), note: str(''), when: str('YYYY-MM-DD') },
+        { job_id: str(''), kind: { type: 'string', enum: [...WORK_KINDS] }, hours: num(''), note: str(''), when: day('YYYY-MM-DD') },
         ['job_id', 'kind', 'hours'],
       ),
       writes: true,
@@ -585,8 +627,8 @@ export function buildTools(): ToolDef[] {
           file_path: str('Absolute path to the downloaded .bgcode/.gcode on this computer.'),
           source_ref: str('"connect:<printer uuid>:<Connect job number>".'),
           printer_id: str('From guma_shop, if known.'),
-          started_at: str('ISO date-time with the shop\'s offset, e.g. 2026-11-24T10:22:00-10:00.'),
-          ended_at: str('Same form: Connect\'s print end.'),
+          started_at: moment('ISO date-time with the shop\'s offset, e.g. 2026-11-24T10:22:00-10:00.'),
+          ended_at: moment('Same form: Connect\'s print end.'),
           state: { type: 'string', enum: ['finished', 'stopped'], description: 'Connect FINISHED / DONE = finished; STOPPED = stopped.' },
           minutes: num('Printing time in minutes as Connect\'s job page shows it.'),
           cancelled_objects: { type: 'array', items: { type: 'string' }, description: 'Objects Connect shows as "Cancelled" under Cancel objects.' },
@@ -651,7 +693,7 @@ export function buildTools(): ToolDef[] {
           print_id: str('A print already on a project (guma_project runs[].id).'),
           file_path: str('Absolute path to the .jpg (or .png) on this computer.'),
           kind: { type: 'string', enum: ['camera_last', 'camera_first'], description: 'Default camera_last.' },
-          taken_at: str('When the camera took it, ISO with the shop\'s offset, if known.'),
+          taken_at: moment('When the camera took it, ISO with the shop\'s offset, if known.'),
         },
         ['file_path'],
       ),
@@ -832,7 +874,7 @@ const PRODUCT_PROPS = {
   },
   weight_packed_g: num('Weight packed for posting (piece, box and padding), grams. Sent to Etsy as item_weight with calculated shipping.'),
   made_to_order: bool('True when it is printed after an order. Then quantity comes from listing_quantity, not Shelf stock.'),
-  listing_quantity: num('Made to order only: how many Etsy may sell before you restock the listing.'),
+  listing_quantity: count('Made to order only: how many Etsy may sell before you restock the listing.'),
   processing_days: num('Days to make and send.'),
   description_md: str('The whole Etsy description. It must contain every required text block word for word: see required_blocks in guma_product_get.'),
   tags: { type: 'array', items: { type: 'string' }, description: 'Up to 13, each up to 20 characters: letters, numbers, spaces, - and \' only.' },
@@ -960,6 +1002,8 @@ export function catalogTools(): ToolDef[] {
       handler: async (a, ctx) => {
         const shop = ctx.shop.id
         const pid = String(a.product_id)
+        // First, or a mistyped id left an empty new family behind.
+        if (!(await local.listShelf(shop)).some((x) => x.id === pid)) throw new Error(`No product ${pid}.`)
         if ('family' in a) {
           const want = String(a.family ?? '').trim()
           if (!want) await local.updateProduct(shop, pid, { familyId: null })
@@ -983,10 +1027,11 @@ export function catalogTools(): ToolDef[] {
       inputSchema: obj(
         {
           batch_id: str('From guma_shelf_families.'),
-          units: num('How many of the pieces still on the shelf.'),
+          units: count('How many of the pieces still on the shelf.'),
           color: str('e.g. Blue, Ocean blue. "" says the color is not known.'),
         },
         ['batch_id', 'units', 'color'],
+        ['color'],
       ),
       writes: true,
       handler: async (a, ctx) => {
@@ -1022,9 +1067,11 @@ export function catalogTools(): ToolDef[] {
       handler: async (a, ctx) => {
         const problems: string[] = []
         const patch: ProductListingPatch = {}
+        if ('name' in a && !String(a.name ?? '').trim()) problems.push('name is blank.')
+        if (!a.product_id && !('name' in a)) problems.push('A new product needs a name.')
         for (const k of LISTING_PATCH_FIELDS) if (k in a && k !== 'shipping_cost' && k !== 'listing_status') (patch as any)[k] = a[k]
         if ('source_job_id' in a) patch.design_job_id = a.source_job_id ?? null
-        if ('status' in a) patch.listing_status = a.status
+        if (a.status != null) patch.listing_status = a.status
         if ('tags' in a) {
           patch.tags = parseTags(a.tags)
           problems.push(...tagProblems(patch.tags))
@@ -1099,7 +1146,7 @@ export function catalogTools(): ToolDef[] {
       name: 'guma_etsy_taxonomy_search',
       description:
         'Find an Etsy category (taxonomy_id) by keyword in Etsy\'s seller taxonomy, deepest matches first, e.g. "magnet", "wall decor", "map". The taxonomy is fetched from Etsy once and cached; refresh: true fetches it again.',
-      inputSchema: obj({ query: str('Words that must all appear in the category path.'), refresh: bool('Fetch the taxonomy from Etsy again.'), limit: num('Default 25.') }, ['query']),
+      inputSchema: obj({ query: str('Words that must all appear in the category path.'), refresh: bool('Fetch the taxonomy from Etsy again.'), limit: count('Default 25.') }, ['query']),
       handler: async (a, ctx) => {
         let found = await local.searchEtsyTaxonomy(ctx.shop.id, String(a.query), Number(a.limit ?? 25))
         if (a.refresh || found.cached === 0) {
@@ -1242,14 +1289,27 @@ export function lineTools(): ToolDef[] {
         if ('listing_title' in a && a.listing_title != null) problems.push(...titleProblems(String(a.listing_title)))
         if ('photos' in a && Array.isArray(a.photos) && a.photos.length > 20) problems.push(`${a.photos.length} photos; an Etsy listing holds 20.`)
         for (const path of [...(Array.isArray(a.photos) ? a.photos : []), ...(Array.isArray(a.videos) ? a.videos : [])])
-          if (!(await nodeFiles.facts(String(path))).exists) problems.push(`not found: ${path}`)
+          if (!String(path).startsWith('/')) problems.push(`path must be absolute: ${path}`)
+          else if (!(await nodeFiles.facts(String(path))).exists) problems.push(`not found: ${path}`)
+        if ('name' in a && !String(a.name ?? '').trim()) problems.push('name is blank.')
+        // Counted before anything is saved, against the photos the line will have.
+        if (Array.isArray(a.photo_etsy_image_ids)) {
+          const have = Array.isArray(a.photos)
+            ? a.photos.length
+            : a.line_id
+              ? (await local.loadProductLine(shop, String(a.line_id))).media.filter((m) => m.kind === 'photo').length
+              : a.from_product_id
+                ? (await local.loadProductListing(shop, String(a.from_product_id))).media.filter((m) => m.kind === 'photo').length
+                : 0
+          if (a.photo_etsy_image_ids.length !== have) problems.push(`photo_etsy_image_ids has ${a.photo_etsy_image_ids.length} entries for ${have} photos.`)
+        }
         if (a.from_product_id && a.line_id) problems.push('from_product_id is only for creating a line.')
         if (problems.length) throw new Error(`Nothing saved:\n- ${problems.join('\n- ')}`)
         const patch: Record<string, unknown> = {}
         for (const k of ['name', 'scale', 'format', 'series_id', 'family_id', 'listing_title', 'description_md', 'etsy_taxonomy_id', 'etsy_shipping_profile_id', 'etsy_readiness_state_id', 'etsy_return_policy_id', 'axis1_name'])
           if (k in a) patch[k] = a[k]
         if ('axis2_name' in a) patch.axis2_name = String(a.axis2_name ?? '').trim() || null
-        for (const k of ['axis1_property_id', 'axis2_property_id']) if (k in a) patch[k] = Number(a[k])
+        for (const k of ['axis1_property_id', 'axis2_property_id']) if (a[k] != null) patch[k] = Number(a[k])
         if ('photo_axis' in a) patch.photo_axis = a.photo_axis == null ? null : Number(a.photo_axis)
         if ('tags' in a) patch.tags = parseTags(a.tags)
         let lineId = a.line_id ? String(a.line_id) : null
@@ -1273,8 +1333,10 @@ export function lineTools(): ToolDef[] {
           if (!('photos' in a) && !('videos' in a)) await local.setProductLineMedia(shop, lineId, p.media.filter((m) => m.kind !== 'handout').map((m) => ({ kind: m.kind, path: m.path })))
           if (p.etsy_listing_id) {
             // The listing moves to the line; the product no longer has one of its own.
-            await local.setProductEtsy(shop, p.id, { etsy_listing_id: null, etsy_state: 'none' })
+            // Onto the line first: a failure between the two must not leave a
+            // live listing that nothing in Guma knows about.
             await local.setProductLineEtsy(shop, lineId, { etsy_listing_id: p.etsy_listing_id, etsy_state: p.etsy_state, etsy_last_synced_at: p.etsy_last_synced_at })
+            await local.setProductEtsy(shop, p.id, { etsy_listing_id: null, etsy_state: 'none' })
             await local.logProductEvent(shop, p.id, { tool: 'guma_line_upsert', listingId: p.etsy_listing_id, result: 'ok', detail: `listing moved to product line ${lineId}` })
           }
           await local.logLineEvent(shop, lineId, { tool: 'guma_line_upsert', listingId: p.etsy_listing_id, result: 'ok', detail: `line made from product ${p.id} (${p.name})` })
@@ -1289,8 +1351,6 @@ export function lineTools(): ToolDef[] {
         }
         if (Array.isArray(a.photo_etsy_image_ids)) {
           const photos = (await local.loadProductLine(shop, lineId)).media.filter((m) => m.kind === 'photo')
-          if (a.photo_etsy_image_ids.length !== photos.length)
-            throw new Error(`photo_etsy_image_ids has ${a.photo_etsy_image_ids.length} entries for ${photos.length} photos.`)
           for (const [i, id] of (a.photo_etsy_image_ids as unknown[]).entries())
             if (id != null && String(id).trim()) await local.setLineMediaImageId(shop, lineId, photos[i]!.path, String(id).trim())
           await local.logLineEvent(shop, lineId, { tool: 'guma_line_upsert', result: 'ok', detail: `photo image ids set: ${(a.photo_etsy_image_ids as unknown[]).map((x) => x ?? '-').join(', ')}` })
@@ -1301,7 +1361,7 @@ export function lineTools(): ToolDef[] {
     {
       name: 'guma_line_add_member',
       description:
-        'Put a Shelf product in a line as one choice, e.g. Color "Forest green", Size "1:465k – 6.3 in". color (a name from the shop\'s color list, see guma_shelf_families) limits its stock to the Shelf pieces in that color, so one product in two colors is two choices with no split. sku is generated when left out (e.g. MAUI-GRE-465). photo_path links one of the line\'s photos to the choice. member_id changes an existing member instead.',
+        'Put a Shelf product in a line as one choice, e.g. Color "Forest green", Size "1:465k – 6.3 in". color (a name from the shop\'s color list, see guma_shelf_families) limits its stock to the Shelf pieces in that color, so one product in two colors is two choices with no split. sku is generated when left out (e.g. MAUI-GRE-465). photo_path links one of the line\'s photos to the choice. member_id changes an existing member instead: what is left out stays as it was, and "" clears it.',
       inputSchema: obj(
         {
           line_id: str(''),
@@ -1321,10 +1381,16 @@ export function lineTools(): ToolDef[] {
         const shop = ctx.shop.id
         const line = await local.loadProductLine(shop, String(a.line_id))
         const prefix = (line.name.normalize('NFKD').replace(/[^A-Za-z ]/g, '').trim().split(/\s+/)[0] ?? 'GUMA').slice(0, 4).toUpperCase()
-        const sku = a.sku ? String(a.sku) : suggestSku(prefix || 'GUMA', String(a.axis1_value), a.axis2_value ? String(a.axis2_value) : null)
+        // Changing a member changes what was named and nothing else: leaving
+        // out its color used to clear it, and its stock became every color's.
+        const was = a.member_id ? line.members.find((m) => m.id === String(a.member_id)) : undefined
+        if (a.member_id && !was) throw new Error(`No member ${a.member_id} in this line. guma_line_get lists them.`)
+        const kept = (k: 'batch_label' | 'axis2_value' | 'photo_path') => (k in a ? (a[k] ? String(a[k]) : null) : (was?.[k] ?? null))
+        const axis2 = kept('axis2_value')
+        const sku = a.sku ? String(a.sku) : (was?.sku ?? suggestSku(prefix || 'GUMA', String(a.axis1_value), axis2))
         if (a.photo_path && !line.media.some((m) => m.kind === 'photo' && m.path === String(a.photo_path)))
           throw new Error(`${a.photo_path} is not one of the line's photos. Add it with guma_line_upsert first.`)
-        let colorId: string | null = null
+        let colorId: string | null = 'color' in a ? null : (was?.color_id ?? null)
         if (a.color) {
           const found = (await local.listColors(shop)).find((c) => c.name.toLowerCase() === String(a.color).trim().toLowerCase())
           if (!found) throw new Error(`${a.color} is not in the color list. guma_shelf_families shows it; guma_set_piece_color adds one.`)
@@ -1333,12 +1399,12 @@ export function lineTools(): ToolDef[] {
         const id = await local.saveLineMember(shop, line.id, {
           id: a.member_id ? String(a.member_id) : undefined,
           product_id: String(a.product_id),
-          batch_label: a.batch_label ? String(a.batch_label) : null,
+          batch_label: kept('batch_label'),
           color_id: colorId,
           axis1_value: String(a.axis1_value),
-          axis2_value: a.axis2_value ? String(a.axis2_value) : null,
+          axis2_value: axis2,
           sku,
-          photo_path: a.photo_path ? String(a.photo_path) : null,
+          photo_path: kept('photo_path'),
         })
         await local.logLineEvent(shop, line.id, { tool: 'guma_line_add_member', result: 'ok', detail: `${a.axis1_value}${a.axis2_value ? ` / ${a.axis2_value}` : ''} = product ${a.product_id}${a.color ? ` (color ${a.color})` : a.batch_label ? ` (label ${a.batch_label})` : ''}, sku ${sku}` })
         const view = await lineView(ctx, line.id)

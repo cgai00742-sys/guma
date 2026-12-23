@@ -601,8 +601,9 @@ export function flagsFor(f: ProjectFacts, now: Date = new Date(), money: (n: num
         tone: 'crit',
         label: 'Overdue',
         cause: `Due ${f.neededBy} — ${late} day${late === 1 ? '' : 's'} past.`,
-        action:
-          'Move it on if it is actually done. If it is not, tell the client today and set a date you can hit — a silent slip costs more than a late one.',
+        action: mine
+          ? 'Move it on if it is actually done. If it is not, set a date you can hit, or take the date off.'
+          : 'Move it on if it is actually done. If it is not, tell the client today and set a date you can hit — a silent slip costs more than a late one.',
       })
     }
   }
@@ -653,6 +654,7 @@ export function flagsFor(f: ProjectFacts, now: Date = new Date(), money: (n: num
   // and started building anyway. It is only a problem once the project is
   // past the stage whose entire job is getting a yes.
   if (
+    !mine &&
     !delivered &&
     at(f.phase) > at('approval') &&
     f.quoteStatus !== null &&
@@ -667,6 +669,7 @@ export function flagsFor(f: ProjectFacts, now: Date = new Date(), money: (n: num
       action: 'Get the yes in writing when you can and mark the quote accepted. Until then the price and scope rest on the reason above.',
     })
   } else if (
+    !mine &&
     !delivered &&
     at(f.phase) > at('approval') &&
     f.quoteStatus !== null &&
@@ -696,8 +699,9 @@ export function flagsFor(f: ProjectFacts, now: Date = new Date(), money: (n: num
         tone: 'warn',
         label: 'Stalled',
         cause: `No activity in ${quiet} days.`,
-        action:
-          'Post an update saying where this actually stands — even "waiting on the client" is information the next person needs.',
+        action: mine
+          ? 'Add a note saying where this stands, or finish it if you are done with it.'
+          : 'Post an update saying where this actually stands — even "waiting on the client" is information the next person needs.',
       })
     }
   }

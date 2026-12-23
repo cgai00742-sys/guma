@@ -29,6 +29,7 @@ import { createInterface } from 'node:readline'
 import Database, { configure } from './sqlite'
 import { DatabaseNotFound, dbFlagFrom, resolveDbPath } from './dbPath'
 import * as local from '../src/lib/data.local'
+import { runTool } from '../src/lib/mcp/args'
 import { toolsFor, writeRefusals, type ToolDef } from '../src/lib/mcp/tools'
 import { NeedsSetup, type ShopContext } from '../src/lib/data.types'
 
@@ -135,7 +136,7 @@ async function callTool(name: string, args: Record<string, unknown>) {
         'Those are done by a person in the app, having looked at them.',
     )
   }
-  return tool.handler(args ?? {}, await shopContext())
+  return runTool(tool, args, await shopContext())
 }
 
 /* ------------------------------------------------------------------ *

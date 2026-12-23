@@ -49,6 +49,9 @@ function open(): Connection {
   // the schema is inert on THIS connection, which is how a delete leaves
   // orphaned payments behind. data.local.ts sets it too; belt and braces.
   db.exec('pragma foreign_keys = ON')
+  // SQLite's own refusal, for a write the pattern above does not recognize
+  // (one that starts with `with`, or goes through select).
+  if (readOnly) db.exec('pragma query_only = ON')
 
   conn = {
     path: resolvedPath,

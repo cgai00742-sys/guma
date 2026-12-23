@@ -81,6 +81,8 @@ import type { ClientShelfRow, SettleInput } from './data.types'
 import { cleanPerson, findPerson, type PersonInput } from './people'
 import type { EquipmentInput, EquipmentRow, EquipmentUseInput, HardwareInput, HardwareRow, HardwareUseInput, HardwareUseRow, JobExtras } from './data.types'
 import { validateEquipment, validateHardware } from './data.types'
+import { UNPRICED_QUOTE, checkMediaKinds, clientHasShelfPieces, mergeHolds, stillOnEtsy } from './data.types'
+import { todayISO } from './dates'
 import { osCurrency, osLocale } from './locale'
 import { LATEST_RATE_CARD } from './rateCards'
 import { activeDbUrl, isDemo } from './workspace'
@@ -1848,7 +1850,10 @@ export async function setGateItem(
        checked = excluded.checked,
        note = excluded.note,
        actor_id = excluded.actor_id,
-       at = excluded.at`,
+       at = excluded.at,
+       -- Really done now, so an older "skipped, because…" is over: unticking
+       -- later must not bring it back and clear the gate by itself.
+       skipped = case when excluded.checked = 1 then null else skipped end`,
     [jobId, phase, itemKey, checked ? 1 : 0, note, actorId],
   )
 }
@@ -1998,7 +2003,7 @@ export async function listClients(shopId: string): Promise<ClientRow[]> {
             (select coalesce(sum(s.units), 0) from sales s where s.client_id = c.id) as shelf_pieces,
             (select count(*) from sales s where s.client_id = c.id and s.kind <> 'reserved'
                and s.followed_up_on is null
-               and julianday(date('now')) - julianday(s.sold_on) between 7 and 90) as check_ins,
+               and julianday(date('now', 'localtime')) - julianday(s.sold_on) between 7 and 90) as check_ins,
             c.marketing_ok, c.marketing_ok_on
      from clients c
      left join jobs j on j.client_id = c.id
@@ -2097,6 +2102,8 @@ export async function deleteClient(shopId: string, clientId: string): Promise<vo
     [clientId, shopId],
   )
   const n = Number(rows[0]?.n ?? 0)
+  const [shelf] = await d.select<{ n: number }[]>('select count(*) as n from sales where client_id = ? and shop_id = ?', [clientId, shopId])
+  if (n === 0 && Number(shelf?.n ?? 0) > 0) throw new Error(clientHasShelfPieces(Number(shelf!.n)))
   if (n > 0) {
     throw new Error(
       `${rows[0]?.name ?? 'That client'} has ${n} project${n === 1 ? '' : 's'}. ` +
@@ -2121,10 +2128,22 @@ export async function updateClientRecord(
   for (const key of allowed) {
     if (!(key in input)) continue
     sets.push(`${key} = ?`)
-    args.push((input as Record<string, unknown>)[key] ?? null)
+    args.push(key === 'name' ? (input.name ?? '').trim() : ((input as Record<string, unknown>)[key] ?? null))
   }
   if (sets.length === 0) return
   const d = await db()
+  if ('name' in input) {
+    const name = (input.name ?? '').trim()
+    if (!name) throw new Error('A client needs a name.')
+    const [dupe] = await d.select<{ id: string }[]>(
+      // Only when the name is changing: two that share one already must still
+      // be editable, or neither could ever be put right.
+      `select o.id from clients o join clients c on c.id = ? and c.name <> ? collate nocase
+        where o.shop_id = ? and o.system = 0 and o.id <> c.id and o.name = ? collate nocase`,
+      [clientId, name, shopId, name],
+    )
+    if (dupe) throw new Error(`You already have a client called "${name}". Two clients with one name is how a balance owed goes missing.`)
+  }
   await d.execute(`update clients set ${sets.join(', ')} where id = ? and shop_id = ?`, [
     ...args,
     clientId,
@@ -2859,7 +2878,7 @@ export async function takeBackPlaced(shopId: string, runIds: string[]): Promise<
     const [b] = await d.select<{ units_made: number }[]>('select units_made from batches where id = ?', [batchId])
     const left = Number(b?.units_made ?? 0) - ids.length
     if (left <= 0) {
-      await d.execute("update assemblies set status = 'open', batch_id = null, done_at = null where batch_id = ? and shop_id = ?", [batchId, shopId])
+      await reopenAssembliesOf(shopId, batchId)
       await d.execute('delete from batches where id = ? and shop_id = ?', [batchId, shopId])
     } else {
       await d.execute(
@@ -3749,13 +3768,14 @@ export async function setQuoteStatus(
   status: QuoteStatus,
 ): Promise<void> {
   const d = await db()
-  const rows = await d.select<{ job_id: string; status: QuoteStatus }[]>(
-    'select job_id, status from quotes where id = ? and shop_id = ?',
+  const rows = await d.select<{ job_id: string; status: QuoteStatus; total: number | null }[]>(
+    'select job_id, status, total from quotes where id = ? and shop_id = ?',
     [quoteId, shopId],
   )
   const quote = rows[0]
   if (!quote) throw new Error('That quote no longer exists.')
   if (quote.status === status) return
+  if ((status === 'sent' || status === 'accepted') && quote.total == null) throw new Error(UNPRICED_QUOTE)
 
   const stamps: string[] = []
   if (status === 'sent') stamps.push("sent_at = coalesce(sent_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
@@ -3985,8 +4005,8 @@ export async function saveProduct(shopId: string, next: ProductInput): Promise<s
  * everywhere else too.
  */
 export async function saveBatch(shopId: string, next: BatchInput): Promise<string> {
-  if (!Number.isFinite(next.unitsMade) || next.unitsMade < 1) {
-    throw new Error('A batch is at least one unit.')
+  if (!Number.isInteger(next.unitsMade) || next.unitsMade < 1) {
+    throw new Error('A batch is at least one unit, in whole pieces.')
   }
   if (!Number.isFinite(next.unitCost) || next.unitCost < 0) {
     throw new Error('A unit cost cannot be negative.')
@@ -4122,9 +4142,9 @@ export async function recolorPieces(shopId: string, batchId: string, units: numb
   if (colorId) await ownedColor(shopId, colorId)
   const d = await db()
   const [b] = await d.select<
-    { product_id: string; job_id: string | null; units_made: number; unit_cost: number; made_on: string; note: string | null; color_id: string | null; units_left: number }[]
+    { product_id: string; job_id: string | null; units_made: number; unit_cost: number; made_on: string; note: string | null; label: string | null; color_id: string | null; units_left: number }[]
   >(
-    `select b.product_id, b.job_id, b.units_made, b.unit_cost, b.made_on, b.note, b.color_id, s.units_left
+    `select b.product_id, b.job_id, b.units_made, b.unit_cost, b.made_on, b.note, b.label, b.color_id, s.units_left
        from batches b join batch_stock s on s.batch_id = b.id
       where b.id = ? and b.shop_id = ?`,
     [batchId, shopId],
@@ -4139,9 +4159,9 @@ export async function recolorPieces(shopId: string, batchId: string, units: numb
   }
   const id = uuid()
   await d.execute(
-    `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, color_id)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, shopId, b.product_id, b.job_id, units, b.unit_cost, b.made_on, b.note, colorId],
+    `insert into batches (id, shop_id, product_id, job_id, units_made, unit_cost, made_on, note, label, color_id)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, shopId, b.product_id, b.job_id, units, b.unit_cost, b.made_on, b.note, b.label, colorId],
   )
   await d.execute('update batches set units_made = units_made - ? where id = ? and shop_id = ?', [units, batchId, shopId])
   // The project's pieces follow, so taking a print back off the shelf later
@@ -4235,7 +4255,7 @@ export async function listSales(shopId: string, batchId?: string): Promise<SaleR
  * keeps a quote's rates with the quote.
  */
 export async function recordSale(shopId: string, next: SaleInput): Promise<string> {
-  if (!Number.isFinite(next.units) || next.units < 1) throw new Error('A sale is at least one unit.')
+  if (!Number.isInteger(next.units) || next.units < 1) throw new Error('A sale is at least one unit, in whole pieces.')
   const kind = next.kind ?? 'sale'
   if (kind === 'reserved' && !next.person?.name?.trim())
     throw new Error('Who is it reserved for? A name is enough.')
@@ -4317,7 +4337,7 @@ export async function resolvePerson(shopId: string, input: PersonInput): Promise
     [shopId],
   )
   const hit = findPerson(people, p)
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayISO()
   if (hit) {
     await d.execute(
       `update clients set email = coalesce(nullif(email, ''), ?), phone = coalesce(nullif(phone, ''), ?),
@@ -4399,7 +4419,7 @@ export async function setMarketingOk(shopId: string, clientId: string, ok: boole
   const d = await db()
   await d.execute('update clients set marketing_ok = ?, marketing_ok_on = ? where id = ? and shop_id = ?', [
     ok ? 1 : 0,
-    new Date().toISOString().slice(0, 10),
+    todayISO(),
     clientId,
     shopId,
   ])
@@ -5028,7 +5048,7 @@ export async function setStockHolds(
   const d = await db()
   const [job] = await d.select<{ id: string }[]>('select id from jobs where id = ? and shop_id = ?', [jobId, shopId])
   if (!job) throw new Error('That project is not in this shop.')
-  const clean = holds.filter((h) => Number.isFinite(h.units) && h.units > 0)
+  const clean = mergeHolds(holds)
   const mats = await d.select<{ id: string; name: string; unit: string }[]>(
     'select id, name, unit from materials where shop_id = ?',
     [shopId],
@@ -5351,6 +5371,10 @@ export async function finishAssembly(
        join hardware_items i on i.id = ah.item_id where ah.assembly_id = ?`,
     [assemblyId],
   )
+  // Written fresh each time: an assembly finished once, taken off the Shelf
+  // and finished again -- or a finish that failed half way -- used its
+  // magnets once, not twice.
+  await d.execute("delete from hardware_use where assembly_id = ? and shop_id = ? and source = 'assembly'", [assemblyId, shopId])
   for (const h of hw)
     await d.execute(
       `insert into hardware_use (id, shop_id, job_id, item_id, qty, unit_cost, source, assembly_id, note)
@@ -5374,6 +5398,18 @@ export async function finishAssembly(
   // Every plate behind the assembly's pieces becomes a picture of it.
   if (batchId) await matchShelfPhotos(shopId).catch(() => undefined)
   return batchId ? { batchId } : {}
+}
+
+/** A batch comes off the shelf: the assembly it was reopens with its pieces
+ *  in it, and the magnets and screws finishing it had counted as used go back
+ *  -- they are counted again when it is finished again. */
+async function reopenAssembliesOf(shopId: string, batchId: string): Promise<void> {
+  const d = await db()
+  await d.execute(
+    "delete from hardware_use where source = 'assembly' and shop_id = ? and assembly_id in (select id from assemblies where batch_id = ? and shop_id = ?)",
+    [shopId, batchId, shopId],
+  )
+  await d.execute("update assemblies set status = 'open', batch_id = null, done_at = null where batch_id = ? and shop_id = ?", [batchId, shopId])
 }
 
 /** An open assembly can go; what was in it goes back to "made". */
@@ -5402,10 +5438,7 @@ export async function deleteBatch(shopId: string, batchId: string): Promise<void
     "update made_items set status = 'made', batch_id = null, placed_at = null where batch_id = ? and shop_id = ?",
     [batchId, shopId],
   )
-  await d.execute("update assemblies set status = 'open', batch_id = null, done_at = null where batch_id = ? and shop_id = ?", [
-    batchId,
-    shopId,
-  ])
+  await reopenAssembliesOf(shopId, batchId)
   await d.execute('delete from batches where id = ? and shop_id = ?', [batchId, shopId])
 }
 
@@ -5414,6 +5447,10 @@ export async function deleteProduct(shopId: string, productId: string): Promise<
   const d = await db()
   const n = await d.select<{ n: number }[]>('select count(*) as n from batches where product_id = ?', [productId])
   if (Number(n[0]?.n ?? 0) > 0) throw new Error('Take its batches off the shelf first.')
+  const [p] = await d.select<{ etsy_listing_id: string | null; etsy_state: string | null }[]>('select etsy_listing_id, etsy_state from products where id = ? and shop_id = ?', [productId, shopId])
+  const [line] = await linesOfProduct(shopId, productId)
+  const why = stillOnEtsy(p ?? null, line?.name ?? null)
+  if (why) throw new Error(why)
   await d.execute('delete from products where id = ? and shop_id = ?', [productId, shopId])
 }
 
@@ -5617,6 +5654,14 @@ export async function mergeParts(
         )
     }
     if (r.id !== keep.id) await d.execute('update slice_sections set part_id = ? where part_id = ?', [keep.id, r.id])
+    // The magnets or inserts each copy takes come along, or deleting the part
+    // would drop them from what the project cost and from stock.
+    if (r.id !== keep.id)
+      await d.execute(
+        `insert into part_hardware (part_id, item_id, per_copy) select ?, item_id, per_copy from part_hardware where part_id = ?
+           on conflict (part_id, item_id) do update set per_copy = max(per_copy, excluded.per_copy)`,
+        [keep.id, r.id],
+      )
   }
   const n = countsOf(states)
   await d.execute(
@@ -6152,10 +6197,10 @@ export async function setProductMedia(shopId: string, productId: string, media: 
   const d = await db()
   const [x] = await d.select<{ id: string }[]>('select id from products where id = ? and shop_id = ?', [productId, shopId])
   if (!x) throw new Error(`No product ${productId}.`)
+  checkMediaKinds(media)
   await d.execute('delete from product_media where product_id = ? and shop_id = ?', [productId, shopId])
   let sort = 0
   for (const m of media) {
-    if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
     const path = String(m.path ?? '').trim()
     if (!path) continue
     await d.execute('insert into product_media (id, shop_id, product_id, kind, path, sort) values (?, ?, ?, ?, ?, ?)', [uuid(), shopId, productId, m.kind, path, (sort += 1)])
@@ -6404,11 +6449,11 @@ export async function saveProductLine(shopId: string, lineId: string | null, pat
 /** Replace the line's files, keeping the Etsy image id of any file kept. */
 export async function setProductLineMedia(shopId: string, lineId: string, media: { kind: ProductMediaKind; path: string; etsy_image_id?: string | null }[]): Promise<void> {
   const d = await db()
+  checkMediaKinds(media)
   const before = await lineMedia(shopId, lineId)
   await d.execute('delete from product_line_media where line_id = ? and shop_id = ?', [lineId, shopId])
   let sort = 0
   for (const m of media) {
-    if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
     const path = String(m.path ?? '').trim()
     if (!path) continue
     const kept = m.etsy_image_id !== undefined ? m.etsy_image_id : (before.find((b) => b.kind === m.kind && b.path === path)?.etsy_image_id ?? null)
@@ -6462,10 +6507,11 @@ export async function saveLineMember(shopId: string, lineId: string, m: LineMemb
   const vals = [m.product_id, cleanLabel(m.batch_label ?? null), m.color_id ?? null, a1, (m.axis2_value ?? '').trim() || null, sku, (m.photo_path ?? '').trim() || null]
   try {
     if (m.id) {
-      await d.execute(
+      const res = await d.execute(
         'update product_line_members set product_id = ?, batch_label = ?, color_id = ?, axis1_value = ?, axis2_value = ?, sku = ?, photo_path = ? where id = ? and line_id = ? and shop_id = ?',
         [...vals, m.id, lineId, shopId],
       )
+      if (!res.rowsAffected) throw new Error(`No member ${m.id} in this line.`)
       return m.id
     }
     const id = uuid()

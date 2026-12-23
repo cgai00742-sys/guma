@@ -127,7 +127,33 @@ export type RecordApi = Pick<
   | 'listMadeItems'
   | 'placeItems'
   | 'importSlice'
+  | 'takeBackPlaced'
+  | 'deletePrintRun'
 >
+
+/**
+ * Take back a print whose recording did not finish: its pieces, its marks on
+ * the parts list and the print itself. Without this a failure half way (an
+ * assembly finished in the meantime, say) left the print on the project AND
+ * still waiting in Prints to check, so approving it again counted its
+ * filament, hours and pieces twice. Always throws: what went wrong, and that
+ * the print is still there when it could not be taken back.
+ */
+export async function undoPrint(
+  ctx: ShopContext,
+  api: Pick<RecordApi, 'takeBackPlaced' | 'deletePrintRun'>,
+  runId: string,
+  cause: unknown,
+): Promise<never> {
+  try {
+    await api.takeBackPlaced(ctx.shop.id, [runId])
+    await api.deletePrintRun(ctx.shop.id, runId, true)
+  } catch {
+    const why = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(`${why} Part of this print is already on the project: remove it there before you record it again, or it will count twice.`)
+  }
+  throw cause
+}
 
 export interface RecordResult {
   recorded: boolean
@@ -186,31 +212,35 @@ export async function recordConnectPrint(
     sliceImportId: importId,
   }
   const runId = await api.recordPrintRun(ctx.shop.id, jobId, ctx.profile.id, run)
-  if (detail.facts.kind === 'inhouse') {
-    const results = partial ? objects.map((o) => ({ ...o, failed: isFailed(o.label), weighed: null })) : null
-    await api.recordMadeItems(ctx.shop.id, jobId, runId, madeFromPrint(ctx, run, objects, results))
-  }
-  let marked: number
-  if (partial) {
-    const ok: Record<string, number> = {}
-    for (const sec of slice.sections) {
-      const label = detail.parts.find((p) => p.id === sec.partId)?.label ?? sec.label
-      if (sec.partId && !isFailed(label) && !isFailed(sec.label)) ok[sec.partId] = (ok[sec.partId] ?? 0) + Math.max(1, sec.qty || 1)
-    }
-    const r = await api.markPlateParts(ctx.shop.id, jobId, ctx.profile.id, importId, runId, ok, run.failureReason)
-    marked = r.printed
-  } else
-    marked = clean
-      ? await api.markPlatePrinted(ctx.shop.id, jobId, ctx.profile.id, importId, runId)
-      : await api.markPlateFailed(ctx.shop.id, jobId, ctx.profile.id, importId, runId, why)
-  let placed = 0
   const to: ItemPlace | null = print.place ?? (print.assemblyId ? { kind: 'assembly', assemblyId: print.assemblyId } : null)
-  if (to && detail.facts.kind === 'inhouse') {
-    const good = (await api.listMadeItems(ctx.shop.id, jobId)).filter((m) => m.runId === runId && m.status === 'made')
-    if (good.length) {
-      await api.placeItems(ctx.shop.id, jobId, good.map((m) => m.id), to.kind === 'shelf' && !to.name && !to.productId ? { ...to, name: good[0].label } : to)
-      placed = good.length
+  let marked = 0
+  let placed = 0
+  try {
+    if (detail.facts.kind === 'inhouse') {
+      const results = partial ? objects.map((o) => ({ ...o, failed: isFailed(o.label), weighed: null })) : null
+      await api.recordMadeItems(ctx.shop.id, jobId, runId, madeFromPrint(ctx, run, objects, results))
     }
+    if (partial) {
+      const ok: Record<string, number> = {}
+      for (const sec of slice.sections) {
+        const label = detail.parts.find((p) => p.id === sec.partId)?.label ?? sec.label
+        if (sec.partId && !isFailed(label) && !isFailed(sec.label)) ok[sec.partId] = (ok[sec.partId] ?? 0) + Math.max(1, sec.qty || 1)
+      }
+      const r = await api.markPlateParts(ctx.shop.id, jobId, ctx.profile.id, importId, runId, ok, run.failureReason)
+      marked = r.printed
+    } else
+      marked = clean
+        ? await api.markPlatePrinted(ctx.shop.id, jobId, ctx.profile.id, importId, runId)
+        : await api.markPlateFailed(ctx.shop.id, jobId, ctx.profile.id, importId, runId, why)
+    if (to && detail.facts.kind === 'inhouse') {
+      const good = (await api.listMadeItems(ctx.shop.id, jobId)).filter((m) => m.runId === runId && m.status === 'made')
+      if (good.length) {
+        await api.placeItems(ctx.shop.id, jobId, good.map((m) => m.id), to.kind === 'shelf' && !to.name && !to.productId ? { ...to, name: good[0].label } : to)
+        placed = good.length
+      }
+    }
+  } catch (e) {
+    return undoPrint(ctx, api, runId, e)
   }
   const where = to?.kind === 'shelf' ? 'put on the Shelf' : to?.kind === 'kept' ? 'kept, not for sale' : 'put in the assembly'
   return {

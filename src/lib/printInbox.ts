@@ -23,7 +23,8 @@ import { parseSliceFile, pieceSizes, matchMaterial, matchPrinter, type SliceFile
 import { fileExtras } from './fileExtras'
 import { packFile, unpackFile } from './sliceFile'
 import { filedFrom, guessProject, plateName, withGuesses } from './plateName'
-import { NoMachineError, norm, plainName, recordConnectPrint, type RecordApi } from './plateSync'
+import { NoMachineError, norm, plainName, recordConnectPrint, undoPrint, type RecordApi } from './plateSync'
+import { parseStored, toISODate } from './dates'
 
 export type InboxApi = RecordApi &
   Pick<
@@ -164,6 +165,20 @@ export function objectCalls(row: Pick<InboxRow, 'objects' | 'state' | 'facts' | 
   }))
 }
 
+/** The moment a print ended. Read as a time, not compared as text: the
+ *  printer's times carry the shop's offset and Guma's own are UTC, so the
+ *  same afternoon in Hawaii sorted ten hours apart. */
+function endedMs(r: Pick<InboxRow, 'endedAt' | 'createdAt'>): number {
+  const t = parseStored(r.endedAt ?? r.createdAt).getTime()
+  return Number.isNaN(t) ? parseStored(r.createdAt).getTime() : t
+}
+
+/** The day it ended, as the shop's calendar has it. */
+function dayOf(r: Pick<InboxRow, 'endedAt' | 'createdAt'>): string {
+  const v = r.endedAt ?? r.createdAt
+  return v.endsWith('Z') ? toISODate(new Date(v)) : v.slice(0, 10)
+}
+
 /** What is still missing before a print can be approved, in words. */
 export function notReady(row: InboxRow): string | null {
   if (row.status !== 'new') return 'Already decided.'
@@ -197,8 +212,7 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
   const open = (await api.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered')
   const waiting = withGuesses(await api.listInbox(ctx.shop.id, 'all'), open)
   const rows = waiting.filter((r) => want.has(r.id))
-  const at = (r: InboxRow) => r.endedAt ?? r.createdAt
-  rows.sort((a, b) => at(a).localeCompare(at(b)))
+  rows.sort((a, b) => endedMs(a) - endedMs(b))
   // An older print of the same piece, still undecided and not in this
   // batch, has to go first: it may be the failure this one reprints. (In
   // the preview, approving a reprint on its own before its failed plate
@@ -211,7 +225,7 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
       (o) =>
         !want.has(o.id) &&
         (o.decision.jobId ?? o.suggestedJobId) === job &&
-        at(o) < at(row) &&
+        endedMs(o) < endedMs(row) &&
         [...labels(o)].some((l) => mine.has(l)),
     )
   }
@@ -223,7 +237,7 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
       const first = blockedBy(row)
       if (first)
         throw new Error(
-          `an older print of the same piece is still waiting (${first.fileName}, ${(at(first) ?? '').slice(0, 10)}) — decide it first, or set it aside as not a project. It may be the failure this one reprints.`,
+          `an older print of the same piece is still waiting (${first.fileName}, ${dayOf(first)}) — decide it first, or set it aside as not a project. It may be the failure this one reprints.`,
         )
       const d = row.decision
       const jobId = d.jobId!
@@ -243,7 +257,7 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
         await api.addProjectNote(
           jobId,
           ctx.profile.id,
-          `${row.fileName} was stopped before it printed anything (${(row.endedAt ?? row.createdAt).slice(0, 10)}${why ? `, ${why}` : ''}). ${used}; its pieces are still to print.`,
+          `${row.fileName} was stopped before it printed anything (${dayOf(row)}${why ? `, ${why}` : ''}). ${used}; its pieces are still to print.`,
         )
         await api.setInboxStatus(ctx.shop.id, row.id, 'approved', null)
         out.push({ id: row.id, ok: true, runId: null, said: `${row.fileName}: stopped before it printed anything — noted on the project, its pieces are still to print.` })
@@ -255,13 +269,13 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
       // so finds the product of that name already on the Shelf.
       const asked = placeOf(d)
       const named = asked?.kind === 'shelf' && !asked.productId && !asked.name?.trim() ? { ...asked, name: calls.find((c) => c.call === 'good')?.label ?? null } : asked
-      const place = await resolvePlace(ctx, api, named, (row.endedAt ?? row.createdAt).slice(0, 10))
+      const place = await resolvePlace(ctx, api, named, dayOf(row))
       const res = await recordConnectPrint(
         ctx,
         jobId,
         importId,
         {
-          printedOn: (row.endedAt ?? row.createdAt).slice(0, 10),
+          printedOn: dayOf(row),
           minutes: row.minutes,
           outcome,
           note: d.reason?.trim() || (outcome === 'cancelled' ? 'Stopped part way.' : null),
@@ -274,7 +288,8 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
         },
         api,
       )
-      await api.setInboxStatus(ctx.shop.id, row.id, 'approved', res.runId)
+      // Recorded, but still waiting here if this fails: see undoPrint.
+      await api.setInboxStatus(ctx.shop.id, row.id, 'approved', res.runId).catch((e) => undoPrint(ctx, api, res.runId!, e))
       out.push({ id: row.id, ok: true, runId: res.runId, said: res.said })
     } catch (e) {
       out.push({
@@ -306,7 +321,9 @@ async function plateFor(ctx: ShopContext, api: InboxApi, jobId: string, row: Inb
   // The machine the person said ran it: the plate keeps it for next time.
   if (d.printerId && !payload.printerId) payload.printerId = d.printerId
   const res = await api.importSlice(ctx.shop.id, jobId, ctx.profile.id, payload)
-  return res.duplicateOf ?? res.importId
+  // The import's own id, also when the file was already there: duplicateOf is
+  // the day it was first imported, for the screen to say so.
+  return res.importId
 }
 
 /**

@@ -202,6 +202,12 @@ describe('flagsFor', () => {
     expect(f.action.length).toBeGreaterThan(20)
   })
 
+  it("the shop's own late work is not told to call a client (23 Dec 2026)", () => {
+    const flags = flagsFor(facts({ kind: 'inhouse', phase: 'building', neededBy: '2026-08-01', lastActivityAt: localDaysAgo(60) }), NOW)
+    expect(flags.map((f) => f.key)).toEqual(expect.arrayContaining(['overdue', 'stalled']))
+    for (const f of flags) expect(f.action).not.toMatch(/client/)
+  })
+
   it('a due date today is not yet overdue', () => {
     expect(flagsFor(facts({ neededBy: '2026-09-02' }), NOW).map((f) => f.key)).not.toContain('overdue')
   })

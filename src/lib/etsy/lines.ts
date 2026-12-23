@@ -24,7 +24,7 @@ import {
   axisProperty,
   ETSY_MAX_IMAGES,
 } from '../lineListing'
-import { baseName, etsyShopId, iso, mimeOf, refuse, shippingOf, texts, type Data as ListingData, type Deps as ListingDeps, type Files } from './listings'
+import { unescapeHtml, baseName, etsyShopId, iso, mimeOf, refuse, shippingOf, texts, type Data as ListingData, type Deps as ListingDeps, type Files } from './listings'
 
 export type LineData = ListingData &
   Pick<typeof Local, 'loadProductLine' | 'setProductLineEtsy' | 'setLineMediaImageId' | 'clearLineImageId' | 'logLineEvent'>
@@ -52,12 +52,6 @@ async function facts(line: ProductLine, files: Files) {
   for (const m of line.media) out.set(m.path, await files.facts(m.path))
   return out
 }
-
-/** Etsy returns the description with &#39; and friends; compare it as text. */
-export const unescapeHtml = (s: unknown) =>
-  typeof s === 'string'
-    ? s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-    : s
 
 /** The listing as Etsy has it, in the shape a draft payload uses. */
 function listingBefore(l: any): Record<string, unknown> {

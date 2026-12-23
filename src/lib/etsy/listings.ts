@@ -266,6 +266,12 @@ export async function createDraft(d: Deps, files: Files, productId: string, opts
   }
 }
 
+/** Etsy returns the description with &#39; and friends; compare it as text. */
+export const unescapeHtml = (s: unknown) =>
+  typeof s === 'string'
+    ? s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    : s
+
 /** The listing as Etsy has it, in the shape the payload uses. */
 async function readListing(d: Deps, listingId: string) {
   return d.client.request<any>('GET', `/listings/${listingId}`, { query: { includes: 'Images,Videos' } })
@@ -324,8 +330,8 @@ export async function updateDraft(d: Deps, files: Files, productId: string, opts
   const shop = opts.dryRun ? ((await d.data.loadEtsyConnection(d.shopId))?.etsy_shop_id ?? '{shop_id}') : await etsyShopId(d)
   const current = await logged(d, productId, 'guma_etsy_update_draft', p.etsy_listing_id, 'read listing for diff', () => readListing(d, p.etsy_listing_id!))
   const before = {
-    title: current.title,
-    description: current.description,
+    title: unescapeHtml(current.title),
+    description: unescapeHtml(current.description),
     tags: current.tags ?? [],
     who_made: current.who_made,
     when_made: current.when_made,
@@ -415,8 +421,11 @@ export async function getListing(d: Deps, productId: string) {
     l = await logged(d, productId, 'guma_etsy_get_listing', p.etsy_listing_id, 'read listing', () => readListing(d, p.etsy_listing_id!))
   } catch (e) {
     if (e instanceof EtsyError && e.status === 404) {
-      await d.data.setProductEtsy(d.shopId, productId, { etsy_state: 'none', etsy_last_synced_at: iso(d) })
-      throw new Error(`Etsy has no listing ${p.etsy_listing_id} any more (removed on Etsy?). Etsy said: ${e.etsyMessage}`)
+      // The number goes too: while the product kept it, a new draft was
+      // refused as a duplicate of a listing that no longer exists. The
+      // activity log still has it.
+      await d.data.setProductEtsy(d.shopId, productId, { etsy_listing_id: null, etsy_state: 'none', etsy_last_synced_at: iso(d) })
+      throw new Error(`Etsy has no listing ${p.etsy_listing_id} any more (removed on Etsy?), so this product can have a new draft. Etsy said: ${e.etsyMessage}`)
     }
     throw e
   }
@@ -453,6 +462,22 @@ export function publishBlocker(p: ProductListing): string | null {
   return null
 }
 
+const squash = (v: unknown) => String(unescapeHtml(v) ?? '').replace(/\s+/g, ' ').trim()
+const tagSet = (v: unknown) => (Array.isArray(v) ? v.map((t) => squash(t).toLowerCase()).sort().join(', ') : '')
+
+/** What the buyer would see that is not what was approved, in words. */
+export function draftDiffers(want: { title: unknown; description: unknown; tags: unknown; price: unknown; quantity: unknown }, etsy: any): string[] {
+  const out: string[] = []
+  if (squash(want.title) !== squash(etsy.title)) out.push(`title: Etsy has "${squash(etsy.title)}"`)
+  if (squash(want.description) !== squash(etsy.description)) out.push('description: Etsy has different words')
+  if (tagSet(want.tags) !== tagSet(etsy.tags)) out.push(`tags: Etsy has ${tagSet(etsy.tags) || 'none'}`)
+  const price = priceOf(etsy)
+  if (price == null || Math.round(price * 100) !== Math.round(Number(want.price) * 100))
+    out.push(`price: Etsy has ${price == null ? 'none' : `$${price.toFixed(2)}`}, you approved $${Number(want.price).toFixed(2)}`)
+  if (Number(etsy.quantity) !== Number(want.quantity)) out.push(`quantity: Etsy has ${etsy.quantity}, you approved ${want.quantity}`)
+  return out
+}
+
 /**
  * Set a draft to active. Called ONLY by the Publish button on the product
  * page, after the person approved this exact listing. Etsy requires an image
@@ -462,6 +487,17 @@ export async function publish(d: Deps, productId: string) {
   const p = await d.data.loadProductListing(d.shopId, productId)
   const blocker = publishBlocker(p)
   if (blocker) throw new Error(blocker)
+  await refuseIfInLine(d, productId, 'publish (Guma app)')
+  // The approval is of what Guma holds. Changed here and never sent, the
+  // draft on Etsy would go live at the old price.
+  const built = draftPayload(p, await texts(d), await shippingOf(d, p))
+  if (!built.payload) refuse(built.problems)
+  const onEtsy = await logged(d, productId, 'publish (Guma app)', p.etsy_listing_id, 'read draft before publishing', () => readListing(d, p.etsy_listing_id!))
+  const stale = draftDiffers(built.payload as never, onEtsy)
+  if (stale.length) {
+    await d.data.logProductEvent(d.shopId, productId, { tool: 'publish (Guma app)', listingId: p.etsy_listing_id, result: 'refused', detail: stale.join(' | ') })
+    throw new Error(`Not published: the draft on Etsy is not what you approved.\n- ${stale.join('\n- ')}\nAsk Claude to update the Etsy draft, then publish.`)
+  }
   const shop = await etsyShopId(d)
   const l = await logged(d, productId, 'publish (Guma app)', p.etsy_listing_id, 'set state active', () =>
     d.client.request<any>('PATCH', `/shops/${shop}/listings/${p.etsy_listing_id}`, { form: toForm({ state: 'active' }) }),

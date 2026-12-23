@@ -2575,3 +2575,35 @@ export function memberFromRow(
     package_h_mm: product.package_h_mm,
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * Refusals both backends make, in one wording
+ * ------------------------------------------------------------------ */
+
+/** A sent or agreed quote with no total owes no deposit and no balance. */
+export const UNPRICED_QUOTE = 'This quote has no price yet, so it cannot be sent or agreed. Open it, price it, and send it from there.'
+
+export const clientHasShelfPieces = (n: number) =>
+  `${n} sale${n === 1 ? '' : 's'} on the Shelf ${n === 1 ? 'is' : 'are'} in this person's name. Deleting them would leave ${n === 1 ? 'it' : 'them'} with no name on ${n === 1 ? 'it' : 'them'}. Take the name off on the Shelf first, or rename the client instead.`
+
+/** Why a product cannot be deleted yet, or null. Its listing would stay on
+ *  Etsy, still selling, with nothing in Guma that knows about it. */
+export function stillOnEtsy(p: { etsy_listing_id: string | null; etsy_state: string | null } | null, line: string | null): string | null {
+  if (line) return `It is one of the choices in the product line “${line}”. Take it out of the line first.`
+  if (p?.etsy_listing_id && p.etsy_state && p.etsy_state !== 'none')
+    return `Etsy listing ${p.etsy_listing_id} (${p.etsy_state.replace('_', ' ')}) is made from this product and would stay on Etsy. Delete the listing on Etsy and check it again from the product's Etsy section, or archive the product instead.`
+  return null
+}
+
+/** Checked before the old list is cleared: one bad entry must not lose it. */
+export function checkMediaKinds(media: { kind: string }[]): void {
+  for (const m of media)
+    if (!['photo', 'video', 'handout'].includes(m.kind)) throw new Error(`Media kind must be photo, video or handout, not "${m.kind}".`)
+}
+
+/** One hold a material: two rows for one spool add up. */
+export function mergeHolds(holds: StockHoldInput[]): StockHoldInput[] {
+  const by = new Map<string, number>()
+  for (const h of holds) if (Number.isFinite(h.units) && h.units > 0) by.set(h.materialId, (by.get(h.materialId) ?? 0) + h.units)
+  return [...by].map(([materialId, units]) => ({ materialId, units }))
+}

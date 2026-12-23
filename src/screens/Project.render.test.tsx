@@ -836,6 +836,7 @@ describe('a project can always be got rid of', () => {
     const { ctx, jobId, data } = await seed({ takeIn: true })
     const d = data as any
     const q = (await d.loadProjectDetail(ctx.shop.id, jobId)).quote
+    currentDb.sqlite.exec('update quotes set total = 100')
     await d.setQuoteStatus(ctx.shop.id, q.id, ctx.profile.id, 'accepted')
     await moveTo(data, ctx, jobId, 'building')
     const bracket = await d.addPart(ctx.shop.id, jobId, ctx.profile.id, { label: 'Bracket', qty: 6, note: null })
@@ -889,6 +890,7 @@ describe('a project can always be got rid of', () => {
     const { ctx, jobId, data } = await seed({ takeIn: true })
     const d = data as any
     const q = (await d.loadProjectDetail(ctx.shop.id, jobId)).quote
+    currentDb.sqlite.exec('update quotes set total = 100')
     await d.setQuoteStatus(ctx.shop.id, q.id, ctx.profile.id, 'accepted')
     await moveTo(data, ctx, jobId, 'building')
     currentDb.sqlite

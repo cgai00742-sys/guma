@@ -2194,6 +2194,10 @@ describe('data.local.ts against a real SQLite database', () => {
     let d = await local.loadProjectDetail(shopId, saved.jobId)
     expect(d.quote?.status).toBe('draft')
 
+    // A quote nobody priced owes nothing, so it cannot go out (23 Dec 2026).
+    await expect(local.setQuoteStatus(shopId, saved.quoteId, ctx.profile.id, 'sent')).rejects.toThrow(/no price yet/)
+    await currentDb.execute('update quotes set total = 100')
+
     await local.setQuoteStatus(shopId, saved.quoteId, ctx.profile.id, 'sent')
     d = await local.loadProjectDetail(shopId, saved.jobId)
     expect(d.quote?.status).toBe('sent')

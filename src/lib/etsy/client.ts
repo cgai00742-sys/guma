@@ -107,6 +107,15 @@ export interface RequestOpts {
 }
 
 const REFRESH_EARLY_MS = 60_000
+/** The longest one 429 is waited out; past it, the caller hears about it. */
+const MAX_WAIT_MS = 60_000
+
+/**
+ * Refreshes under way, by refresh token. Etsy hands out a new refresh token
+ * each time, so calls that notice an expired token together (syncShop makes
+ * three at once) must share one refresh.
+ */
+const refreshing = new Map<string, Promise<Tokens>>()
 
 export function parseTokens(raw: string | null): Tokens | null {
   if (!raw) return null
@@ -172,8 +181,36 @@ export function createEtsyClient(deps: ClientDeps) {
     return k
   }
 
-  /** Swap the refresh token for a new pair. Any failure means sign in again. */
+  /**
+   * A new pair of tokens in place of `t`. The app and Claude's tools are two
+   * programs sharing one sign-in, so the other may have refreshed already:
+   * what is stored is read again before, and after a refusal.
+   */
   async function refresh(k: ApiKey, t: Tokens): Promise<Tokens> {
+    const newer = async () => {
+      const s = parseTokens(await deps.secrets.get('tokens'))
+      return s && s.access_token !== t.access_token && s.expires_at - REFRESH_EARLY_MS > now() ? s : null
+    }
+    let next = await newer()
+    if (!next) {
+      let run = refreshing.get(t.refresh_token)
+      if (!run) {
+        run = swap(k, t).finally(() => refreshing.delete(t.refresh_token))
+        refreshing.set(t.refresh_token, run)
+      }
+      try {
+        next = await run
+      } catch (e) {
+        next = e instanceof EtsySignInNeeded ? await newer() : null
+        if (!next) throw e
+      }
+    }
+    remember(k, next)
+    return next
+  }
+
+  /** Swap the refresh token for a new pair. Etsy refusing means sign in again. */
+  async function swap(k: ApiKey, t: Tokens): Promise<Tokens> {
     if (t.refresh_expires_at && t.refresh_expires_at <= now()) throw new EtsySignInNeeded('the refresh token has expired.')
     let res: Response
     try {
@@ -183,13 +220,20 @@ export function createEtsyClient(deps: ClientDeps) {
         body: new URLSearchParams({ grant_type: 'refresh_token', client_id: k.keystring, refresh_token: t.refresh_token }).toString(),
       })
     } catch (e) {
-      throw new EtsySignInNeeded(`refreshing the token failed (${e instanceof Error ? e.message : String(e)}).`)
+      // Not a sign-in problem: the tokens are still good once online.
+      throw new Error(`Could not reach Etsy (${e instanceof Error ? e.message : String(e)}). Check the internet connection and try again.`)
     }
+    if (res.status === 429 || res.status >= 500) throw new EtsyError(res.status, await etsyWords(res))
     if (!res.ok) throw new EtsySignInNeeded(`refreshing the token failed: Etsy ${res.status}: ${await etsyWords(res)}`)
     const next = tokensFrom(await res.json(), now())
     await deps.secrets.set('tokens', JSON.stringify(next))
     remember(k, next)
-    await deps.onTokens?.(next)
+    // Showing the new expiry must not fail the call the refresh was for.
+    try {
+      await deps.onTokens?.(next)
+    } catch {
+      /* the tokens are saved; only the date on screen is behind */
+    }
     return next
   }
 
@@ -202,10 +246,12 @@ export function createEtsyClient(deps: ClientDeps) {
 
   async function request<T = any>(method: string, path: string, opts: RequestOpts = {}): Promise<T> {
     try {
+      const url = new URL(path.startsWith('http') ? path : ETSY_API + path)
+      // The key and the token go to Etsy and nowhere else.
+      if (url.origin !== new URL(ETSY_API).origin) throw new Error(`Guma only sends Etsy calls to ${new URL(ETSY_API).host}.`)
       const k = await apiKey()
       remember(k, null)
       let t = opts.auth === false ? null : await tokens(k)
-      const url = new URL(path.startsWith('http') ? path : ETSY_API + path)
       for (const [q, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(q, String(v))
 
       let refreshed = false
@@ -224,7 +270,10 @@ export function createEtsyClient(deps: ClientDeps) {
         const res = await deps.fetch(url.toString(), { method, headers, body })
         if (res.status === 429 && attempt < maxRetries) {
           const after = Number(res.headers.get('retry-after'))
-          await sleep(Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt)
+          const wait = Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt
+          // A used-up daily limit asks for hours. Say so rather than hang.
+          if (wait > MAX_WAIT_MS) throw new EtsyError(429, `${await etsyWords(res)} (Etsy asks to wait ${Math.ceil(wait / 60_000)} minutes)`)
+          await sleep(wait)
           continue
         }
         // A token Etsy no longer accepts, though the clock said it was fine:

@@ -15,6 +15,7 @@
  * something fails when it does. `writeRefusals` is the list; every entry gets
  * a test.
  */
+import { runTool } from './args'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -108,7 +109,7 @@ async function setup(): Promise<Kit> {
     call: async (name, args = {}) => {
       const t = toolsFor('write').find((x) => x.name === name)
       if (!t) throw new Error(`no tool ${name}`)
-      return t.handler(args, kit.ctx)
+      return runTool(t, args, kit.ctx)
     },
     reload: async () => {
       kit.ctx = await local.loadShopContext()
@@ -366,6 +367,54 @@ describe('guma_project and the gate', () => {
   })
 })
 
+describe('gates on the shop\'s own work (23 Dec 2026)', () => {
+  it('knows the in-house items, and takes "Is this for sale?" only as an answer', async () => {
+    const k = await setup()
+    const jobId = (await k.call('guma_create_inhouse', { title: 'Kauai' })).job_id
+    const tick = (note?: string) => k.call('guma_tick_gate', { job_id: jobId, phase: 'review', item_key: 'made', ...(note ? { note } : {}) })
+    const saved = async () => (await k.local.loadProjectDetail(k.ctx.shop.id, jobId)).gates.review?.made
+    await expect(tick()).rejects.toThrow(/Ask them/)
+    await expect(tick('looks great')).rejects.toThrow(/Ask them/)
+    expect((await tick('for sale')).note).toMatch(/Shelf/)
+    expect(await saved()).toMatchObject({ checked: false, note: 'For sale' })
+    await tick('Not for sale')
+    expect(await saved()).toMatchObject({ checked: true, note: 'Not for sale' })
+    // A client-only item is not on this project.
+    await expect(k.call('guma_tick_gate', { job_id: jobId, phase: 'intake', item_key: 'brief', note: 'x' })).rejects.toThrow(/No gate item/)
+  })
+})
+
+describe('what a model sends is checked before anything runs (23 Dec 2026)', () => {
+  it('names every problem at once and saves nothing', async () => {
+    const k = await setup()
+    const jobId = (await k.call('guma_create_inhouse', { title: 'Kauai' })).job_id
+    const run = { job_id: jobId, printer_id: k.printerId, units: 10, hours: 1 }
+    const e = await k.call('guma_log_run', { ...run, hours: '2 hours', when: '2026-02-30', printer: 'XL' }).catch((x) => x)
+    expect(e.message).toMatch(/no "printer" here/)
+    expect(e.message).toMatch(/hours must be a plain number/)
+    expect(e.message).toMatch(/when must be a real date/)
+    await expect(k.call('guma_log_run', { ...run, units: -5 })).rejects.toThrow(/at least 0/)
+    await expect(k.call('guma_log_run', { ...run, material_id: 'nope' })).rejects.toThrow(/No material nope/)
+    await expect(k.call('guma_log_run', { ...run, printer_id: 'nope' })).rejects.toThrow(/No printer nope/)
+    await expect(k.call('guma_log_run', { job_id: jobId })).rejects.toThrow(/printer_id is missing/)
+    await expect(k.call('guma_add_note', { job_id: jobId, note: ' ' })).rejects.toThrow(/note is blank/)
+    await expect(k.call('guma_add_note', { job_id: 'gone', note: 'hello' })).rejects.toThrow(/nothing with one of the ids/)
+    expect((await k.local.loadProjectDetail(k.ctx.shop.id, jobId)).runs).toHaveLength(0)
+    // Harmless differences in form are read, not refused.
+    await k.call('guma_log_run', { ...run, hours: '2', material_id: '' })
+    expect((await k.local.loadProjectDetail(k.ctx.shop.id, jobId)).runs).toHaveLength(1)
+  })
+
+  it('"false" is no, and an unknown material is not priced as free', async () => {
+    const k = await setup()
+    const base = { ...JOB(k) }
+    const plain = await k.call('guma_price_quote', base)
+    expect((await k.call('guma_price_quote', { ...base, rush: 'false' })).total).toBe(plain.total)
+    await expect(k.call('guma_price_quote', { ...base, material_id: 'nope' })).rejects.toThrow(/No material/)
+    await expect(k.call('guma_list_projects', { phase: 'build' })).rejects.toThrow(/building/)
+  })
+})
+
 describe('guma_advance_stage', () => {
   it('will not move a draft, because taking it in is a person’s decision', async () => {
     const k = await setup()
@@ -508,6 +557,28 @@ describe('Prusa Connect sync, through the Print Inbox (CG, 23-24 Nov)', () => {
     const made = await k.local.listMadeItems(k.ctx.shop.id, jobId)
     expect(made.filter((m) => m.label === 'Cap').map((m) => m.status).sort()).toEqual(['assembled', 'failed'])
     expect((await k.local.listInbox(k.ctx.shop.id, 'new'))).toHaveLength(0)
+  })
+
+  it('a recording that fails half way leaves no print behind to count twice (23 Dec 2026)', async () => {
+    const k = await setup()
+    const { approveInbox } = await import('../printInbox')
+    const jobId = await k.local.createInHouseJob(k.ctx.shop.id, { title: 'Reef buoy', brief: '', seriesId: null, neededBy: null })
+    const a = await add(k, REEF, 1, '2026-11-19')
+    await k.local.decideInbox(k.ctx.shop.id, a.inbox_id, { jobId, inspected: true, place: { kind: 'shelf', productId: null, name: 'Buoy' } })
+    const runs = async () => (await k.local.loadProjectDetail(k.ctx.shop.id, jobId)).runs.length
+    const broken = (over: object) => ({ ...k.local, ...over }) as any
+    const boom = async () => {
+      throw new Error('disk full')
+    }
+    for (const over of [{ placeItems: boom }, { setInboxStatus: boom }]) {
+      const res = await approveInbox(k.ctx, broken(over), [a.inbox_id])
+      expect(res[0]).toMatchObject({ ok: false })
+      expect(res[0].said).toMatch(/disk full/)
+      expect(await runs()).toBe(0)
+      expect(await k.local.listMadeItems(k.ctx.shop.id, jobId)).toHaveLength(0)
+    }
+    expect((await approveInbox(k.ctx, k.local, [a.inbox_id]))[0].ok).toBe(true)
+    expect(await runs()).toBe(1)
   })
 
   it('refuses to approve what is not decided, and stops before the prints after it', async () => {
@@ -893,6 +964,34 @@ describe('the catalog and Etsy drafts (CG, 17 Dec 2026)', () => {
     await k.local.setProductEtsy(k.ctx.shop.id, id, { price: 7 })
     return { k, id, calls, done: () => setEtsyDepsForTests(null) }
   }
+
+  it('publishes only when the draft on Etsy is what was approved; a listing gone from Etsy frees the product (23 Dec 2026)', async () => {
+    const { k, id, done } = await etsyKit()
+    try {
+      const shop = k.ctx.shop.id
+      const { approvalHash } = await import('../listing')
+      const { publish, getListing } = await import('../etsy/listings')
+      const { EtsyError } = await import('../etsy/client')
+      await k.local.setProductEtsy(shop, id, { etsy_listing_id: '1700000001', etsy_state: 'draft' })
+      const p = await k.local.loadProductListing(shop, id)
+      await k.local.approveProductForPublishing(shop, id, approvalHash(p))
+      const listing: Record<string, unknown> = { listing_id: 1700000001, state: 'draft', title: p.listing_title, description: String(p.description_md).replace(/'/g, '&#39;'), tags: [...p.tags].reverse(), price: { amount: 500, divisor: 100 }, quantity: 3 }
+      const sent: string[] = []
+      const client = { request: async (m: string) => (m === 'GET' ? listing : (sent.push(m), { state: 'active' })) }
+      const d = { client, data: k.local, shopId: shop } as any
+      await expect(publish(d, id)).rejects.toThrow(/price: Etsy has \$5\.00, you approved \$7\.00/)
+      expect(sent).toEqual([])
+      listing.price = { amount: 700, divisor: 100 }
+      expect((await publish(d, id)).state).toBe('active')
+      expect(sent).toEqual(['PATCH'])
+
+      const gone = { ...d, client: { request: async () => { throw new EtsyError(404, 'not found') } } }
+      await expect(getListing(gone, id)).rejects.toThrow(/can have a new draft/)
+      expect(await k.local.loadProductListing(shop, id)).toMatchObject({ etsy_listing_id: null, etsy_state: 'none' })
+    } finally {
+      done()
+    }
+  })
 
   it('refuses tags and titles Etsy would refuse, and files that do not exist, saving nothing', async () => {
     const k = await setup()

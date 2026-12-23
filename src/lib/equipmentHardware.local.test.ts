@@ -162,5 +162,11 @@ describe('hardware counted per piece', () => {
     expect(actuals().hardware_cost).toBeCloseTo(1.5, 6)
     expect((await data.listHardware(SHOP))[0].available).toBe(24)
     await expect(data.setAssemblyHardware(SHOP, asm, mag, 2)).rejects.toThrow(/finished/)
+    // Taken off the Shelf, its magnets go back; finished again, they count once.
+    await data.deleteBatch(SHOP, batchId!)
+    expect((await data.listHardware(SHOP))[0].available).toBe(30)
+    await data.finishAssembly(SHOP, asm, { kind: 'shelf', productId: null, madeOn: '2026-10-28' })
+    expect(actuals().hardware_cost).toBeCloseTo(1.5, 6)
+    expect((await data.listHardware(SHOP))[0].available).toBe(24)
   })
 })

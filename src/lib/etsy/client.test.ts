@@ -91,6 +91,61 @@ describe('token refresh', () => {
     expect(e.message).not.toContain('refreshBBBBBBBB')
   })
 
+  const pair = (n: string) => json(200, { access_token: `777.access${n}`, refresh_token: `777.refresh${n}`, expires_in: 3600 })
+
+  it('calls made together share one refresh, since the old refresh token stops working', async () => {
+    const { f, calls } = fakeFetch([pair('CCCCCC'), json(200, {}), json(200, {}), json(200, {})])
+    const c = createEtsyClient({ fetch: f, secrets: memStore({ ...fresh, expires_at: NOW }), now: () => NOW })
+    await Promise.all([c.request('GET', '/a'), c.request('GET', '/b'), c.request('GET', '/c')])
+    expect(calls.filter((x) => x.url.endsWith('/oauth/token'))).toHaveLength(1)
+  })
+
+  it('uses the pair the other program already fetched, before or after being refused', async () => {
+    const newer = { ...fresh, access_token: '777.accessDDDDDDDD', refresh_token: '777.refreshDDDDDDDD' }
+    const store = memStore(fresh)
+    const { f, calls } = fakeFetch([
+      () => {
+        store.data.set('tokens', JSON.stringify(newer))
+        return json(401, { error: 'invalid_token' })
+      },
+      json(200, { ok: true }),
+    ])
+    const c = createEtsyClient({ fetch: f, secrets: store, now: () => NOW })
+    expect(await c.request('GET', '/users/me')).toEqual({ ok: true })
+    expect((calls[1]!.init.headers as Record<string, string>).authorization).toBe('Bearer 777.accessDDDDDDDD')
+
+    const late = memStore({ ...fresh, expires_at: NOW })
+    const g = fakeFetch([
+      () => {
+        late.data.set('tokens', JSON.stringify(newer))
+        return json(400, { error: 'invalid_grant' })
+      },
+      json(200, { ok: true }),
+    ])
+    expect(await createEtsyClient({ fetch: g.f, secrets: late, now: () => NOW }).request('GET', '/users/me')).toEqual({ ok: true })
+  })
+
+  it('being offline is not a reason to sign in again', async () => {
+    const f = (async () => {
+      throw new Error('network down')
+    }) as unknown as typeof fetch
+    const c = createEtsyClient({ fetch: f, secrets: memStore({ ...fresh, expires_at: NOW }), now: () => NOW })
+    const e = await c.request('GET', '/users/me').catch((x) => x)
+    expect(e.message).toMatch(/Could not reach Etsy/)
+    expect(e.message).not.toMatch(SIGN_IN_NEEDED)
+  })
+
+  it('never sends the key or the token anywhere but Etsy, and does not wait out an hours-long limit', async () => {
+    const away = fakeFetch([])
+    await expect(createEtsyClient({ fetch: away.f, secrets: memStore(fresh), now: () => NOW }).request('GET', 'https://example.com/x')).rejects.toThrow(/only sends/)
+    expect(away.calls).toHaveLength(0)
+    const slept: number[] = []
+    const day = fakeFetch([json(429, { error: 'daily limit' }, { 'retry-after': '7200' })])
+    const c = createEtsyClient({ fetch: day.f, secrets: memStore(fresh), now: () => NOW, sleep: async (ms) => void slept.push(ms) })
+    await expect(c.request('GET', '/x')).rejects.toThrow(/daily limit.*120 minutes/)
+    expect(slept).toEqual([])
+  })
+
   it('asks for sign-in when there are no tokens or the refresh token has run out', async () => {
     const { f, calls } = fakeFetch([])
     const none = createEtsyClient({ fetch: f, secrets: memStore(null), now: () => NOW })

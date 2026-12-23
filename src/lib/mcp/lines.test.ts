@@ -3,6 +3,7 @@
  * Product lines through the MCP tools, against a real database and a fake
  * Etsy (CG, 19 Dec 2026).
  */
+import { runTool } from './args'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -96,7 +97,7 @@ async function setup(): Promise<Kit> {
     call: async (name, args = {}) => {
       const t = toolsFor('write').find((x) => x.name === name)
       if (!t) throw new Error(`no tool ${name}`)
-      return t.handler(args, kit.ctx)
+      return runTool(t, args, kit.ctx)
     },
     reload: async () => {
       kit.ctx = await local.loadShopContext()
@@ -387,5 +388,20 @@ describe('families and colors through the tools (CG, 19 Dec 2026)', () => {
 
     const list = await k.call('guma_products_list')
     expect(list[0]).toMatchObject({ family: 'Maui', scale: '1:465k' })
+  })
+
+  it('changing a member keeps what was not named, and an unknown member is refused (23 Dec 2026)', async () => {
+    const { k, id, done } = await lineKit()
+    try {
+      const made = await mauiLine(k, id)
+      const lineId = made
+      const before = (await k.local.loadProductLine(k.ctx.shop.id, lineId)).members.find((m: any) => m.axis1_value === 'Ocean blue')!
+      await k.call('guma_line_add_member', { line_id: lineId, member_id: before.id, product_id: id, axis1_value: 'Blue' })
+      const after = (await k.local.loadProductLine(k.ctx.shop.id, lineId)).members.find((m: any) => m.id === before.id)!
+      expect(after).toMatchObject({ axis1_value: 'Blue', batch_label: before.batch_label, photo_path: before.photo_path, sku: before.sku })
+      await expect(k.call('guma_line_add_member', { line_id: lineId, member_id: 'nope', product_id: id, axis1_value: 'X' })).rejects.toThrow(/No member nope/)
+    } finally {
+      done()
+    }
   })
 })
