@@ -107,6 +107,9 @@ export const writeRefusals = [
   { what: 'change whether a listing is published while syncing a product line', why: 'a person approves the listing' },
 ] as const
 
+/** What stands in for a stage on work that has none (0059). */
+const BY_FAMILY = 'By family, no stages'
+
 const str = (d: string) => ({ type: 'string', description: d })
 /** Nothing Guma is told about is ever below zero. */
 const num = (d: string, max?: number) => ({ type: 'number', description: d, minimum: 0, ...(max == null ? {} : { maximum: max }) })
@@ -287,7 +290,7 @@ export function buildTools(): ToolDef[] {
             title: r.title,
             client: r.clientName,
             phase: r.phase,
-            stage: phaseLabel(r.phase, r.facts.kind),
+            stage: r.facts.byFamily ? BY_FAMILY : phaseLabel(r.phase, r.facts.kind),
             priority: r.priority,
             is_draft: r.facts.takenInAt === null,
             quote_status: r.quoteStatus,
@@ -298,7 +301,7 @@ export function buildTools(): ToolDef[] {
             needed_by: r.facts.neededBy,
             deposit_owed: r.facts.depositOwed,
             balance_owed: r.facts.balanceOwed,
-            gate: (() => {
+            gate: r.facts.byFamily ? null : (() => {
               const g = gateStatus(r.phase, r.gateAnswers, r.facts)
               return { cleared: g.done, total: g.total, blocked: g.blocked, reason: g.reason }
             })(),
@@ -321,8 +324,8 @@ export function buildTools(): ToolDef[] {
           // the screen; sent here they made a 17-plate project 1.2 MB, more
           // than Claude can read back (CG's RS850, 24 Nov).
           slices: d.slices.map(({ thumbnail: _t, progress: _p, ...rest }) => rest),
-          stage: phaseLabel(d.phase, d.facts.kind),
-          gate: {
+          stage: d.facts.byFamily ? BY_FAMILY : phaseLabel(d.phase, d.facts.kind),
+          gate: d.facts.byFamily ? null : {
             cleared: gate.done,
             total: gate.total,
             blocked: gate.blocked,
@@ -441,6 +444,7 @@ export function buildTools(): ToolDef[] {
         // By the project's own ladder: the shop's own work asks different
         // things than client work, and its items were refused as unknown.
         const d = await local.loadProjectDetail(ctx.shop.id, String(a.job_id))
+        if (d.facts.byFamily) throw new Error('This work goes by family, so it has no stages or checklist. Its pieces are placed on In-house, in Projects.')
         const items = gatesFor(phase, d.facts.kind)
         const item = items.find((i) => i.key === a.item_key)
         if (!item) throw new Error(`No gate item "${a.item_key}" on stage "${a.phase}". It has: ${items.map((i) => i.key).join(', ') || 'none'}.`)
@@ -488,6 +492,7 @@ export function buildTools(): ToolDef[] {
             'This is still a draft. A person takes it in from the project page; there is no tool for that.',
           )
         }
+        if (d.facts.byFamily) throw new Error('This work goes by family, so it has no stages or checklist. Its pieces are placed on In-house, in Projects.')
         const gate = gateStatus(d.phase, d.gates[d.phase] ?? {}, d.facts)
         if (gate.blocked) throw new Error(`Cannot advance: ${gate.reason}`)
         const next = nextPhase(d.phase, d.facts.kind)
@@ -588,7 +593,7 @@ export function buildTools(): ToolDef[] {
     {
       name: 'guma_create_inhouse',
       description:
-        'Create a project of the shop\'s OWN work -- nobody is paying, so no quote and no invoice -- optionally filed in a series. Use when a Prusa Connect print belongs to something the shop is making for itself and no project exists yet. Ask the person first; never guess that a print is in-house. Client work is a draft from guma_create_draft instead.',
+        'Create a project of the shop\'s OWN work -- nobody is paying, so no quote and no invoice -- optionally filed in a series. Use when a Prusa Connect print belongs to something the shop is making for itself and no project exists yet. Ask the person first; never guess that a print is in-house. What the shop makes again in sizes and colors (Maui) goes by family on In-house, which the person starts in the app: do not make a project per size. Client work is a draft from guma_create_draft instead.',
       inputSchema: obj(
         {
           title: str('Short project title, e.g. "RS850".'),
@@ -726,7 +731,7 @@ export function buildTools(): ToolDef[] {
       inputSchema: obj({ status: { type: 'string', enum: ['new', 'approved', 'ignored', 'all'], description: 'Default new.' } }),
       handler: async (a, ctx) => {
         const all = await local.listInbox(ctx.shop.id, 'all')
-        const jobs = (await local.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered')
+        const jobs = (await local.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered' || j.facts.byFamily)
         const waiting = new Map(withGuesses(all, jobs).map((r) => [r.id, r]))
         const status = a.status ?? 'new'
         return all
@@ -747,7 +752,7 @@ export function buildTools(): ToolDef[] {
             why: r.suggestReason,
             decision: r.decision,
             status: r.status,
-            missing: r.status === 'new' ? notReady(r) : null,
+            missing: r.status === 'new' ? notReady(r, jobs.some((j) => j.jobId === r.decision.jobId && !!j.facts.byFamily)) : null,
             print_id: r.runId,
           }))
       },

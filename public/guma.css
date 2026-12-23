@@ -1976,6 +1976,18 @@ tr.shelfsec b{font-family:inherit;color:var(--txt-2);font-size:12px}
 .famsug b{color:var(--biolum)}
 .cnew{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
 .cnew input[type=color]{width:36px;height:28px;padding:1px;border-radius:6px}
+/* In-house by family (Chach, 23 Dec 2026), in the Shelf's rows. */
+table.making th:first-child,table.making td:first-child{padding-left:12px}
+table.making .shelfrow td{padding-top:8px;padding-bottom:8px}
+table.making tr.inrow > td:first-child{padding-left:30px}
+table.making tr.shelfsec td{padding:14px 12px 4px}
+.linkbtn.rowname{display:inline-flex;width:auto;margin:0;gap:6px;align-items:center;text-align:left;text-decoration:none;color:var(--txt);font-size:14px}
+a.rowname{color:var(--txt);text-decoration:none}
+.linkbtn.rowname.fam{font-weight:600}
+.rowscale{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--txt-3);margin-left:8px}
+.rowsub{font-size:12px;color:var(--txt-3)}
+.sortrow{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,2fr);gap:12px;padding:10px 0;border-top:1px solid var(--line);margin-top:8px}
+@media (max-width:640px){.sortrow{grid-template-columns:1fr;gap:6px}}
 @media (prefers-reduced-motion: reduce){tr.famrow .car{transition:none}}
 
 /* What each print made, folded under its own line (Chach, 21 Dec 2026). */

@@ -470,6 +470,9 @@ export interface ProjectFacts {
   /** Billed work or the shop's own. In-house jobs never carry a quote,
    *  a deposit or a receivable, and are excluded from every client count. */
   kind: JobKind
+  /** In-house work read by family, with no stages (0059): true. A one-off
+   *  build, which keeps them: false. Null or absent: not decided. */
+  byFamily?: boolean | null
   priority: JobPriority
   createdAt: string
   /**
@@ -1498,6 +1501,10 @@ export interface ProductRow {
   family_id?: string | null
   /** Its scale, e.g. "1:465k" (0057). */
   scale?: string | null
+  /** Started from In-house, and not on the Shelf until something is (0059). */
+  making_only?: number
+  /** How many pieces make one: a full island set is 8 (0059). Null is 1. */
+  set_of?: number | null
   /** The cover picture -- the first of `photos` -- as a data: URL. */
   photo?: string | null
   /** Every picture, cover first (0042). */
@@ -1519,6 +1526,10 @@ export interface ProductInput {
   designCost?: number | null
   designHours?: number | null
   archived?: boolean
+  /** A line started from In-house: off the Shelf until something is on it. */
+  makingOnly?: boolean
+  /** How many pieces make one. Only read when the product is new. */
+  setOf?: number | null
 }
 
 export interface SaleRow {
@@ -1584,12 +1595,16 @@ export interface ProductFamily {
   series_id: string | null
   sort: number
   archived: number
+  /** The project its new prints are recorded on (0059), once it has one. */
+  job_id?: string | null
 }
 
 export interface FamilyInput {
   name?: string
   seriesId?: string | null
   archived?: boolean
+  /** The project its new prints are recorded on (0059). */
+  jobId?: string | null
 }
 
 export interface SaleInput {
@@ -1726,6 +1741,27 @@ export interface MadeItemRow {
   /** When the print it came off was printed, and from which file. */
   printedOn: string | null
   fileName: string | null
+}
+
+/** One piece as the In-house page reads it (0059): the line and color it is
+ *  in, from its Shelf batch when it has one, else from the piece itself. */
+export interface MakingItem {
+  id: string
+  jobId: string
+  runId: string | null
+  label: string
+  unitCost: number
+  /** 'done' is in a finished set; 'set' is in one still being put together. */
+  status: 'made' | 'failed' | 'shelved' | 'kept' | 'set' | 'done'
+  productId: string | null
+  colorId: string | null
+  printedOn: string | null
+}
+
+/** Every in-house piece, and the stopped prints that left none behind. */
+export interface MakingData {
+  items: MakingItem[]
+  lostRuns: { runId: string; jobId: string }[]
 }
 
 /** One object of a print, as recorded with the print. */
@@ -1956,6 +1992,10 @@ export interface InboxDecision {
    *  go to the shelf to be sold"). None: they wait in Made. */
   place?: InboxPlace | null
   note?: string | null
+  /** In-house work by family (0059): the size and layout each piece is (a
+   *  product's id, by label), and the color of all of them. */
+  lines?: Record<string, string>
+  colorId?: string | null
   /** The machine it ran on, chosen by the person when the file's printer
    *  matches none of the shop's (CG, 6 Dec: sliced for the wrong XL). */
   printerId?: string | null

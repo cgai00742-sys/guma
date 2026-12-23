@@ -30,7 +30,7 @@ const navigate = vi.fn()
 vi.mock('../lib/data', async () => {
   const types = await import('../lib/data.types')
   return {
-    nextJobRef, saveQuote, takeProjectIn, listClients, createInHouseJob, listJobs, listSeries,
+    nextJobRef, saveQuote, takeProjectIn, listClients, createInHouseJob, setJobByFamily: async () => {}, listJobs, listSeries,
     toRateSet: types.toRateSet,
   }
 })

@@ -48,11 +48,13 @@ import {
   type ShopContext,
 } from '../lib/data'
 import PhaseMoveDialog from '../components/PhaseMoveDialog'
-import { flagsFor, gateStatus, ladderFor, phaseIndex, phaseLabel, worstTone, type Flag } from '../lib/gates'
+import { makeMoney } from '../lib/pricing'
+import InHouse from '../components/InHouse'
+import { flagsFor, gateStatus, phaseIndex, phaseLabel, worstTone, type Flag } from '../lib/gates'
 import { filterBy } from '../lib/search'
 import { useSeries, whereLabel } from '../lib/useSeries'
 import { asSearchItem } from '../lib/searchItems'
-import { IN_HOUSE_STEP_SUB, LESSON_KEY, LOOP_COLUMNS, LOOP_STEPS, dropPhase, loopStepOf, type LoopStep } from '../lib/loop'
+import { LESSON_KEY, LOOP_COLUMNS, LOOP_STEPS, dropPhase, loopStepOf, type LoopStep } from '../lib/loop'
 
 /** One hue per loop step, from the same palette as the columns. */
 const STEP_HUE: Record<LoopStep, string> = {
@@ -96,6 +98,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
   const navigate = useNavigate()
   const [jobs, setJobs] = useState<JobListRow[] | null>(null)
   const seriesRows = useSeries(ctx.shop.id)
+  const { money } = useMemo(() => makeMoney(ctx.shop.currency, ctx.shop.locale), [ctx.shop.currency, ctx.shop.locale])
   const [error, setError] = useState<string | null>(null)
   const [dragId, setDragId] = useState<string | null>(null)
   /** The column a card is being dragged over, by its key. */
@@ -191,13 +194,14 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
   )
 
   const stats = useMemo(() => {
-    const active = decorated.filter((j) => j.phase !== 'delivered')
+    const client = decorated.filter((j) => j.facts.kind === 'client')
+    const active = client.filter((j) => j.phase !== 'delivered')
     return {
       active: active.length,
-      building: decorated.filter((j) => j.phase === 'building').length,
+      building: client.filter((j) => j.phase === 'building').length,
       flagged: active.filter((j) => j.flags.length > 0).length,
       overdue: active.filter((j) => j.flags.some((f) => f.key === 'overdue')).length,
-      unpaid: decorated.filter((j) => j.facts.depositOwed > 0 || j.facts.balanceOwed > 0).length,
+      unpaid: client.filter((j) => j.facts.depositOwed > 0 || j.facts.balanceOwed > 0).length,
     }
   }, [decorated])
 
@@ -226,41 +230,27 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
    * The columns. Client work is read as the learning loop: four columns,
    * each holding several stages (loop.ts), so the board always fits and
    * Delivered is never off the right edge. Each card names its own stage.
-   * In-house work keeps its own three stages, one column each.
+   * In-house work is not a board: it goes by family (components/InHouse.tsx,
+   * Chach, 23 Dec 2026).
    */
   const columns = useMemo(() => {
-    const mine = filtered.filter((j) => j.facts.kind === kind)
-    if (kind === 'client') {
-      const shown = stepFilter ? mine.filter((j) => j.step === stepFilter) : mine
-      return LOOP_COLUMNS.map((col) => ({
-        key: col.key as string,
-        label: col.label,
-        hue: STEP_HUE[col.key],
-        grouped: true,
-        jobs: shown.filter((j) => col.phases.includes(j.phase)),
-        target: (j: JobListRow) => dropPhase(j.phase, col.key),
-      }))
-    }
+    const mine = filtered.filter((j) => j.facts.kind === 'client')
     const shown = stepFilter ? mine.filter((j) => j.step === stepFilter) : mine
-    return ladderFor(kind).map((phase) => ({
-      key: phase as string,
-      label: phaseLabel(phase, kind),
-      hue: COLUMN_HUE[phase],
-      grouped: false,
-      jobs: shown.filter((j) => j.phase === phase),
-      target: (j: JobListRow) => (j.phase === phase ? null : phase),
+    return LOOP_COLUMNS.map((col) => ({
+      key: col.key as string,
+      label: col.label,
+      hue: STEP_HUE[col.key],
+      jobs: shown.filter((j) => col.phases.includes(j.phase)),
+      target: (j: JobListRow) => dropPhase(j.phase, col.key),
     }))
-  }, [filtered, kind, stepFilter])
+  }, [filtered, stepFilter])
 
   /** How many projects of the kind on show sit on each loop step, before the step filter. */
   const stepCounts = useMemo(() => {
     const counts: Record<LoopStep, number> = { plan: 0, make: 0, review: 0, learn: 0, deliver: 0 }
-    for (const j of filtered) if (j.facts.kind === kind) counts[j.step]++
+    for (const j of filtered) if (j.facts.kind === 'client') counts[j.step]++
     return counts
-  }, [filtered, kind])
-
-  // A step picked on one board means nothing on the other.
-  useEffect(() => setStepFilter(null), [kind])
+  }, [filtered])
 
   /** Titles and lessons by id, for "continues from" on a card. */
   const byId = useMemo(() => new Map((jobs ?? []).map((j) => [j.jobId, j])), [jobs])
@@ -340,7 +330,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         <div>
           <h2>Projects</h2>
           <div style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--txt-3)', marginTop: 3 }}>
-            {jobs ? 'Drag a card between columns · click a name to open it' : 'Loading…'}
+            {!jobs ? 'Loading…' : kind === 'inhouse' ? 'What you made, by family · the Shelf is where it sells' : 'Drag a card between columns · click a name to open it'}
           </div>
         </div>
         {viewSwitch}
@@ -376,7 +366,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         </div>
       )}
 
-      <div className="kpis" style={{ margin: '0 0 12px' }}>
+      {kind === 'client' && <div className="kpis" style={{ margin: '0 0 12px' }}>
         <Kpi label="Active" value={stats.active} />
         <Kpi label="In build" value={stats.building} />
         <Kpi
@@ -388,7 +378,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         />
         <Kpi label="Overdue" value={stats.overdue} tone={stats.overdue > 0 ? 'alert' : 'good'} />
         <Kpi label="With money owed" value={stats.unpaid} tone={stats.unpaid > 0 ? 'alert' : 'good'} />
-      </div>
+      </div>}
 
       <div className="filters" style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 10 }}>
         {mineCount > 0 && (
@@ -409,7 +399,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
             </button>
           </div>
         )}
-        {(jobs ?? []).some((j) => j.facts.archivedAt) && (
+        {kind === 'client' && (jobs ?? []).some((j) => j.facts.archivedAt) && (
           <button
             type="button"
             className={`btn sm ${showArchived ? 'primary' : ''}`.trim()}
@@ -423,8 +413,8 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         <input
           value={query}
           type="search"
-          aria-label="Find a project by name, client, reference or stage"
-          placeholder="Find a project by name, client, reference or stage"
+          aria-label={kind === 'inhouse' ? 'Find a family, size or build' : 'Find a project by name, client, reference or stage'}
+          placeholder={kind === 'inhouse' ? 'Find a family, size or build' : 'Find a project by name, client, reference or stage'}
           style={{ maxWidth: 300 }}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -440,10 +430,12 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
             Clear
           </button>
         )}
-        <span className="hint" style={{ marginTop: 0 }}>
-          {filtered.length} of {decorated.length} shown
-          {flaggedOnly ? ' · flagged only' : ''}
-        </span>
+        {kind === 'client' && (
+          <span className="hint" style={{ marginTop: 0 }}>
+            {filtered.filter((j) => j.facts.kind === 'client').length} of {decorated.filter((j) => j.facts.kind === 'client').length} shown
+            {flaggedOnly ? ' · flagged only' : ''}
+          </span>
+        )}
         {drafts > 0 && (
           <Link
             to="/projects?view=list&show=drafts"
@@ -460,15 +452,15 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
         <StartHere shop={ctx.shop} />
       ) : (
       <>
-      {jobs !== null && jobs.length > 0 && (
+      {jobs !== null && jobs.length > 0 && kind === 'inhouse' && <InHouse ctx={ctx} money={money} query={query} />}
+      {jobs !== null && jobs.length > 0 && kind === 'client' && (
         <LoopStrip
-          kind={kind}
           counts={stepCounts}
           picked={stepFilter}
           onPick={(s) => setStepFilter((cur) => (cur === s ? null : s))}
         />
       )}
-      <div className="board">
+      {kind === 'client' && <div className="board">
         {columns.map((col) => (
           <section
             key={col.key}
@@ -505,7 +497,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
                   key={job.jobId}
                   job={job}
                   where={whereLabel(jobs ?? [], seriesRows, job.jobId)}
-                  stage={col.grouped ? phaseLabel(job.phase, kind) : null}
+                  stage={phaseLabel(job.phase, 'client')}
                   extra={<LoopNote job={job} parent={job.facts.relatedTo ? byId.get(job.facts.relatedTo) ?? null : null} />}
                   dragging={dragId === job.jobId}
                   onOpen={() => navigate(`/project/${job.jobId}`)}
@@ -527,7 +519,7 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
             </div>
           </section>
         ))}
-      </div>
+      </div>}
       </>
       )}
     </div>
@@ -661,12 +653,10 @@ function Card({
  * shows only those, picking it again shows everything.
  */
 function LoopStrip({
-  kind,
   counts,
   picked,
   onPick,
 }: {
-  kind: JobKind
   counts: Record<LoopStep, number>
   picked: LoopStep | null
   onPick: (step: LoopStep) => void
@@ -687,7 +677,7 @@ function LoopStrip({
               <span className="n">{counts[s.key]}</span>
               <span className="t">
                 <b>{s.label}</b>
-                <small>{kind === 'inhouse' ? IN_HOUSE_STEP_SUB[s.key] : s.sub}</small>
+                <small>{s.sub}</small>
               </span>
             </button>
             {i < LOOP_STEPS.length - 1 && (
@@ -700,9 +690,7 @@ function LoopStrip({
       </div>
       <div className="loop-return">
         <span>
-          {kind === 'inhouse'
-            ? '↺ Each finished piece can start the next one in its series, carrying what you learned'
-            : '↺ Each delivery can start the next plan with the same client, carrying what you learned'}
+          ↺ Each delivery can start the next plan with the same client, carrying what you learned
         </span>
       </div>
     </nav>

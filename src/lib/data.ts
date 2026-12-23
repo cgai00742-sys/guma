@@ -576,8 +576,9 @@ export async function saveChannel(shopId: string, next: ChannelInput): Promise<C
   return (await backend()).saveChannel(shopId, next)
 }
 
-export async function listShelf(shopId: string): Promise<ProductRow[]> {
-  return (await backend()).listShelf(shopId)
+/** `all` adds the lines started from In-house with nothing on the Shelf yet. */
+export async function listShelf(shopId: string, all = false): Promise<ProductRow[]> {
+  return (await backend()).listShelf(shopId, all)
 }
 
 export async function saveProduct(shopId: string, next: ProductInput): Promise<string> {
@@ -616,6 +617,21 @@ export async function saveFamily(shopId: string, familyId: string | null, input:
 
 export async function deleteFamily(shopId: string, familyId: string): Promise<void> {
   return (await backend()).deleteFamily(shopId, familyId)
+}
+
+/* In-house work by family (0059). */
+export async function listMaking(shopId: string): Promise<import('./data.types').MakingData> {
+  return (await backend()).listMaking(shopId)
+}
+
+/** Say which line and color pieces are, before they are on the Shelf. */
+export async function fileItems(shopId: string, ids: string[], to: { productId?: string | null; colorId?: string | null }): Promise<void> {
+  return (await backend()).fileItems(shopId, ids, to)
+}
+
+/** By family, a one-off build, or null: not decided. */
+export async function setJobByFamily(shopId: string, jobId: string, byFamily: boolean | null): Promise<void> {
+  return (await backend()).setJobByFamily(shopId, jobId, byFamily)
 }
 
 export async function settleReservation(shopId: string, saleId: string, how: SettleInput): Promise<void> {

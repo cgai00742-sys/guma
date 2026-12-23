@@ -51,6 +51,7 @@ import {
   validateMadeItems,
   shelfNote,
   type MadeItemRow,
+  type MakingData,
   type MadeItemInput,
   type AssemblyRow,
   type AssemblyInput,
@@ -76,7 +77,7 @@ import {
 } from './data.types'
 import type { SeriesRow, SeriesInput } from './data.types'
 import type { ColorInput, FamilyInput, ProductFamily, ShopColor } from './data.types'
-import { cleanColorName, cleanEtsyColor, cleanHex, cleanScale, colorGuess } from './families'
+import { cleanColorName, cleanEtsyColor, cleanHex, cleanScale, cleanSetOf, colorGuess, makingItem } from './families'
 import type { ClientShelfRow, SettleInput } from './data.types'
 import { cleanPerson, findPerson, type PersonInput } from './people'
 import type { EquipmentInput, EquipmentRow, EquipmentUseInput, HardwareInput, HardwareRow, HardwareUseInput, HardwareUseRow, JobExtras } from './data.types'
@@ -847,7 +848,9 @@ const COUNTED_QUOTE_SQL = (jobCol: string) =>
 /** Shared by listJobs and loadProjectDetail so the two can never disagree
  *  about what a project's facts are. */
 const JOB_LIST_SQL = `
-  select j.id as job_id, j.ref, j.title, j.brief, j.created_at, j.updated_at,
+  -- j.* first, so a column this database does not have yet (by_family, when
+  -- Claude's tools are newer than the app) reads as absent, not as an error.
+  select j.*, j.id as job_id, j.ref, j.title, j.brief, j.created_at, j.updated_at,
          j.archived_at, j.related_to, j.series_id,
          j.taken_in_at,
          j.phase, j.kind, j.priority, j.asset_origin, j.poc,
@@ -990,12 +993,14 @@ interface JobListSqlRow {
   archived_at: string | null
   related_to: string | null
   series_id: string | null
+  by_family?: number | null
 }
 
 function factsFrom(r: JobListSqlRow): ProjectFacts {
   return {
     phase: r.phase,
     kind: r.kind === 'inhouse' ? 'inhouse' : 'client',
+    ...(r.by_family == null ? {} : { byFamily: Number(r.by_family) === 1 }),
     priority: r.priority,
     createdAt: r.created_at,
     takenInAt: r.taken_in_at,
@@ -3902,8 +3907,11 @@ export async function saveChannel(shopId: string, next: ChannelInput): Promise<C
  * batches and a batch has many sales: joined, the rows multiply and the
  * money has to be de-duplicated in JavaScript, which is where money bugs
  * come from.
+ *
+ * A line started from In-house with nothing on the Shelf yet is left out,
+ * unless `all` asks for it.
  */
-export async function listShelf(shopId: string): Promise<ProductRow[]> {
+export async function listShelf(shopId: string, all = false): Promise<ProductRow[]> {
   const d = await db()
   const [products, batches] = await Promise.all([
     d.select<
@@ -3916,12 +3924,10 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
         archived: number
         family_id: string | null
         scale: string | null
+        making_only?: number
+        set_of?: number | null
       }[]
-    >(
-      `select id, name, design_job_id, design_cost, design_hours, archived, family_id, scale
-       from products where shop_id = ? order by archived, name`,
-      [shopId],
-    ),
+    >('select * from products where shop_id = ? order by archived, name', [shopId]),
     d.select<
       (Omit<BatchRow, 'estimated'> & { product_id: string })[]
     >(
@@ -3943,12 +3949,23 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
       where shop_id = ? and image <> '' order by sort, created_at, rowid`,
     [shopId],
   )
-  return products.map((p) => {
+  const stocked = new Set(batches.map((b) => b.product_id))
+  const shown = products.filter((p) => all || !Number(p.making_only ?? 0) || stocked.has(p.id))
+  return shown.map((p) => {
     const mine = photos
       .filter((x) => x.product_id === p.id)
       .map(({ id, image, import_id }) => ({ id, image, import_id }))
     return {
-      ...p,
+      id: p.id,
+      name: p.name,
+      design_job_id: p.design_job_id,
+      design_cost: p.design_cost,
+      design_hours: p.design_hours,
+      archived: p.archived,
+      family_id: p.family_id,
+      scale: p.scale,
+      making_only: Number(p.making_only ?? 0),
+      set_of: p.set_of ?? null,
       photo: mine[0]?.image ?? null,
       photos: mine,
       batches: batches
@@ -3992,6 +4009,10 @@ export async function saveProduct(shopId: string, next: ProductInput): Promise<s
         next.archived ? 1 : 0,
       ],
     )
+    // Written on their own, so a product from Claude's tools does not need
+    // columns the installed app may not have added yet (0059).
+    if (next.makingOnly) await d.execute('update products set making_only = 1 where id = ? and shop_id = ?', [id, shopId])
+    if (next.setOf != null) await d.execute('update products set set_of = ? where id = ? and shop_id = ?', [cleanSetOf(next.setOf), id, shopId])
   }
   return id
 }
@@ -4179,10 +4200,10 @@ export async function recolorPieces(shopId: string, batchId: string, units: numb
 export async function listFamilies(shopId: string): Promise<ProductFamily[]> {
   const d = await db()
   const rows = await d.select<ProductFamily[]>(
-    'select id, name, series_id, sort, archived from product_families where shop_id = ? order by archived, sort, name collate nocase',
+    'select * from product_families where shop_id = ? order by archived, sort, name collate nocase',
     [shopId],
   )
-  return rows.map((r) => ({ ...r, sort: Number(r.sort), archived: Number(r.archived) }))
+  return rows.map((r) => ({ id: r.id, name: r.name, series_id: r.series_id, sort: Number(r.sort), archived: Number(r.archived), job_id: r.job_id ?? null }))
 }
 
 /**
@@ -4208,6 +4229,7 @@ export async function saveFamily(shopId: string, familyId: string | null, input:
     if (!name) throw new Error('A family needs a name.')
     const id = uuid()
     await d.execute('insert into product_families (id, shop_id, name, series_id) values (?, ?, ?, ?)', [id, shopId, name, input.seriesId ?? null])
+    if (input.jobId) await saveFamily(shopId, id, { jobId: input.jobId })
     return id
   }
   const [f] = await d.select<{ id: string }[]>('select id from product_families where id = ? and shop_id = ?', [familyId, shopId])
@@ -4215,11 +4237,98 @@ export async function saveFamily(shopId: string, familyId: string | null, input:
   if (name) await d.execute('update product_families set name = ? where id = ? and shop_id = ?', [name, familyId, shopId])
   if (input.archived !== undefined)
     await d.execute('update product_families set archived = ? where id = ? and shop_id = ?', [input.archived ? 1 : 0, familyId, shopId])
+  if (input.jobId !== undefined) {
+    if (input.jobId) await ownWork(shopId, [input.jobId])
+    await d.execute('update product_families set job_id = ? where id = ? and shop_id = ?', [input.jobId, familyId, shopId])
+  }
   if (input.seriesId !== undefined) {
     await d.execute('update product_families set series_id = ? where id = ? and shop_id = ?', [input.seriesId, familyId, shopId])
     await d.execute('update products set series_id = ? where family_id = ? and shop_id = ?', [input.seriesId, familyId, shopId])
   }
   return familyId
+}
+
+/* ---- in-house work by family (0059, Chach 23 Dec 2026) --------------- */
+
+/** These projects are the shop's own; client work has no families. */
+async function ownWork(shopId: string, jobIds: string[]): Promise<void> {
+  const d = await db()
+  for (const id of new Set(jobIds)) {
+    const [j] = await d.select<{ kind: string }[]>('select kind from jobs where id = ? and shop_id = ?', [id, shopId])
+    if (!j) throw new Error('That project no longer exists.')
+    if (j.kind !== 'inhouse') throw new Error('Only your own work goes by family. Client projects keep their stages.')
+  }
+}
+
+/**
+ * Every piece the shop's own work made, with the line and color it is in.
+ * A piece on the Shelf is what its batch says it is; one that is not there
+ * yet says so itself.
+ */
+export async function listMaking(shopId: string): Promise<MakingData> {
+  const d = await db()
+  const items = await d.select<
+    {
+      id: string
+      job_id: string
+      run_id: string | null
+      label: string
+      unit_cost: number
+      status: MadeStatus
+      asm_status: 'open' | 'done' | null
+      asm_batch: string | null
+      product_id: string | null
+      color_id: string | null
+      printed_on: string | null
+    }[]
+  >(
+    `select m.id, m.job_id, m.run_id, m.label, m.unit_cost, m.status,
+            a.status as asm_status, a.batch_id as asm_batch,
+            coalesce(b.product_id, ab.product_id, m.product_id) as product_id,
+            coalesce(b.color_id, ab.color_id, m.color_id) as color_id,
+            coalesce(r.started_at, m.created_at) as printed_on
+       from made_items m
+       join jobs j on j.id = m.job_id and j.kind = 'inhouse'
+       left join print_runs r on r.id = m.run_id
+       left join batches b on b.id = m.batch_id
+       left join assemblies a on a.id = m.assembly_id
+       left join batches ab on ab.id = a.batch_id
+      where m.shop_id = ?
+      order by coalesce(r.started_at, m.created_at) desc, m.rowid`,
+    [shopId],
+  )
+  const lost = await d.select<{ id: string; job_id: string }[]>(
+    `select r.id, r.job_id from print_runs r
+       join jobs j on j.id = r.job_id and j.kind = 'inhouse'
+      where r.shop_id = ? and r.outcome in ('failed', 'cancelled')
+        and not exists (select 1 from made_items m where m.run_id = r.id)`,
+    [shopId],
+  )
+  return { items: items.map(makingItem), lostRuns: lost.map((r) => ({ runId: r.id, jobId: r.job_id })) }
+}
+
+/** Say which line and color pieces are. What is left out stays as it is.
+ *  Pieces on the Shelf are changed there, where their stock is. */
+export async function fileItems(shopId: string, ids: string[], to: { productId?: string | null; colorId?: string | null }): Promise<void> {
+  if (!ids.length) return
+  const d = await db()
+  const rows = await itemsFor(shopId, ids)
+  if (rows.length !== new Set(ids).size) throw new Error('Some of those pieces no longer exist.')
+  if (rows.some((r) => r.status === 'shelved')) throw new Error('Some of those are on the Shelf. Change them there.')
+  await ownWork(shopId, rows.map((r) => r.job_id))
+  if (to.productId) await ownedProduct(shopId, to.productId)
+  if (to.colorId) await ownedColor(shopId, to.colorId)
+  const marks = ids.map(() => '?').join(',')
+  if (to.productId !== undefined) await d.execute(`update made_items set product_id = ? where shop_id = ? and id in (${marks})`, [to.productId, shopId, ...ids])
+  if (to.colorId !== undefined) await d.execute(`update made_items set color_id = ? where shop_id = ? and id in (${marks})`, [to.colorId, shopId, ...ids])
+}
+
+/** Whether a project's work is read by family, is a one-off build, or
+ *  (null) waits to be decided. Nothing on the project itself changes. */
+export async function setJobByFamily(shopId: string, jobId: string, byFamily: boolean | null): Promise<void> {
+  await ownWork(shopId, [jobId])
+  const d = await db()
+  await d.execute('update jobs set by_family = ? where id = ? and shop_id = ?', [byFamily == null ? null : byFamily ? 1 : 0, jobId, shopId])
 }
 
 /** Take a family away. Its products stay on the Shelf, just not grouped. */

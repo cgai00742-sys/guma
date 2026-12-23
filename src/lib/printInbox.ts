@@ -25,6 +25,7 @@ import { packFile, unpackFile } from './sliceFile'
 import { filedFrom, guessProject, plateName, withGuesses } from './plateName'
 import { NoMachineError, norm, plainName, recordConnectPrint, undoPrint, type RecordApi } from './plateSync'
 import { parseStored, toISODate } from './dates'
+import { placeLine } from './making'
 
 export type InboxApi = RecordApi &
   Pick<
@@ -45,6 +46,12 @@ export type InboxApi = RecordApi &
     | 'listShelf'
     | 'saveInboxPhoto'
     | 'addProjectNote'
+    | 'fileItems'
+    | 'placeItems'
+    | 'saveAssembly'
+    | 'finishAssembly'
+    | 'deleteAssembly'
+    | 'setBatchColor'
   >
 
 async function sha1(bytes: Uint8Array): Promise<string> {
@@ -179,14 +186,21 @@ function dayOf(r: Pick<InboxRow, 'endedAt' | 'createdAt'>): string {
   return v.endsWith('Z') ? toISODate(new Date(v)) : v.slice(0, 10)
 }
 
-/** What is still missing before a print can be approved, in words. */
-export function notReady(row: InboxRow): string | null {
+/** What is still missing before a print can be approved, in words. Work that
+ *  goes by family (`byFamily`) also needs each good piece's size and the
+ *  color, so what was made can be counted on its line (Chach, 23 Dec 2026). */
+export function notReady(row: InboxRow, byFamily = false): string | null {
   if (row.status !== 'new') return 'Already decided.'
   if (!row.decision.jobId) return 'Pick the project it belongs to.'
   if (!row.fileId) return 'Guma has no copy of the file — add it again.'
   if (!row.decision.inspected) return 'Say how it came off.'
   const calls = objectCalls(row)
   if (calls.some((c) => c.call === 'failed') && !(row.decision.reason ?? '').trim()) return 'Say why what failed failed.'
+  const good = calls.filter((c) => c.call === 'good')
+  if (byFamily && good.length > 0) {
+    if (good.some((c) => !row.decision.lines?.[c.label])) return 'Say which size and layout each good piece is.'
+    if (!row.decision.colorId) return 'Pick the color.'
+  }
   return null
 }
 
@@ -209,7 +223,7 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
   const want = new Set(ids)
   // With the guesses the screen shows, so what blocks an approval is what
   // the person can see waiting for that project.
-  const open = (await api.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered')
+  const open = (await api.listJobs(ctx.shop.id)).filter((j) => j.phase !== 'delivered' || j.facts.byFamily)
   const waiting = withGuesses(await api.listInbox(ctx.shop.id, 'all'), open)
   const rows = waiting.filter((r) => want.has(r.id))
   rows.sort((a, b) => endedMs(a) - endedMs(b))
@@ -232,7 +246,8 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
   const out: ApproveResult[] = []
   for (const row of rows) {
     try {
-      const why = notReady(row)
+      const byFamily = open.some((j) => j.jobId === row.decision.jobId && j.facts.byFamily)
+      const why = notReady(row, byFamily)
       if (why) throw new Error(why)
       const first = blockedBy(row)
       if (first)
@@ -269,7 +284,8 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
       // so finds the product of that name already on the Shelf.
       const asked = placeOf(d)
       const named = asked?.kind === 'shelf' && !asked.productId && !asked.name?.trim() ? { ...asked, name: calls.find((c) => c.call === 'good')?.label ?? null } : asked
-      const place = await resolvePlace(ctx, api, named, dayOf(row))
+      // By family, pieces are placed by their own lines once recorded.
+      const place = byFamily ? null : await resolvePlace(ctx, api, named, dayOf(row))
       const res = await recordConnectPrint(
         ctx,
         jobId,
@@ -288,9 +304,10 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
         },
         api,
       )
+      const placed = byFamily ? await fileRun(ctx, api, row, jobId, res.runId!).catch((e) => undoPrint(ctx, api, res.runId!, e)) : ''
       // Recorded, but still waiting here if this fails: see undoPrint.
       await api.setInboxStatus(ctx.shop.id, row.id, 'approved', res.runId).catch((e) => undoPrint(ctx, api, res.runId!, e))
-      out.push({ id: row.id, ok: true, runId: res.runId, said: res.said })
+      out.push({ id: row.id, ok: true, runId: res.runId, said: `${res.said}${placed}` })
     } catch (e) {
       out.push({
         id: row.id,
@@ -303,6 +320,37 @@ export async function approveInbox(ctx: ShopContext, api: InboxApi, ids: string[
     }
   }
   return out
+}
+
+/** Put what a print made on the lines the person chose, and place it if they
+ *  said where. Pieces short of a whole set wait for the rest of it. */
+async function fileRun(ctx: ShopContext, api: InboxApi, row: InboxRow, jobId: string, runId: string): Promise<string> {
+  const d = row.decision
+  const lines = new Map(Object.entries(d.lines ?? {}).map(([label, id]) => [norm(label), id]))
+  const items = (await api.listMadeItems(ctx.shop.id, jobId)).filter((m) => m.runId === runId)
+  const products = await api.listShelf(ctx.shop.id, true)
+  const byLine = new Map<string, typeof items>()
+  for (const m of items) {
+    const id = lines.get(norm(m.label))
+    if (id) byLine.set(id, [...(byLine.get(id) ?? []), m])
+  }
+  const place = placeOf(d)
+  let over = 0
+  for (const [id, l] of byLine) {
+    const product = products.find((p) => p.id === id)
+    if (!product) throw new Error('One of the sizes picked no longer exists. Pick it again.')
+    const good = l.filter((m) => m.status === 'made')
+    await api.fileItems(ctx.shop.id, l.map((m) => m.id), { productId: id })
+    if (!good.length) continue
+    await api.fileItems(ctx.shop.id, good.map((m) => m.id), { colorId: d.colorId ?? null })
+    if (place?.kind !== 'shelf' && place?.kind !== 'kept') continue
+    const pieces = good.map((m) => ({
+      id: m.id, jobId, runId, label: m.label, unitCost: m.unitCost, status: 'made' as const, productId: id, colorId: d.colorId ?? null, printedOn: dayOf(row),
+    }))
+    const res = await placeLine(ctx.shop.id, api, product, pieces, place.kind === 'shelf' ? { kind: 'shelf', madeOn: dayOf(row), colorId: d.colorId ?? null } : { kind: 'kept', colorId: d.colorId ?? null })
+    over += res.over
+  }
+  return over ? ` ${over} piece${over === 1 ? ' waits' : 's wait'} for the rest of its set.` : ''
 }
 
 /** The plate on the project this print came from: the one already there
@@ -590,7 +638,7 @@ export async function resolvePlace(
   let productId = place.productId
   if (!productId && place.name?.trim()) {
     const want = place.name.trim().toLowerCase()
-    productId = (await api.listShelf(ctx.shop.id)).find((p) => !p.archived && p.name.trim().toLowerCase() === want)?.id ?? null
+    productId = (await api.listShelf(ctx.shop.id, true)).find((p) => !p.archived && p.name.trim().toLowerCase() === want)?.id ?? null
   }
   return { kind: 'shelf', productId, name: place.name?.trim() || undefined, madeOn }
 }

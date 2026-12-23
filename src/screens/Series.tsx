@@ -14,7 +14,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
-  createInHouseJob,
   createSeries,
   listJobs,
   listSeries,
@@ -37,7 +36,9 @@ import {
 import type { ProgramTotals } from '../lib/programs'
 import { listColors, listFamilies, listShelf } from '../lib/data'
 import type { ProductFamily, ProductRow, ShopColor } from '../lib/data.types'
+import * as api from '../lib/data'
 import { colorStock } from '../lib/families'
+import { startFamily } from '../lib/making'
 
 /**
  * What this series has on the Shelf, family by family (CG, 19 Dec 2026):
@@ -240,7 +241,7 @@ function AllSeries({
 
   async function addPiece(seriesId: string, title: string) {
     try {
-      const id = await createInHouseJob(ctx.shop.id, { title, seriesId })
+      const { jobId: id } = await startFamily(ctx.shop.id, api, title, seriesId)
       navigate(`/project/${id}`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -436,7 +437,7 @@ function SeriesCard({
                         </span>
                       </td>
                       <td>
-                        <span className={`chip ${r.phase === 'delivered' ? 'done' : ''}`.trim()}>{r.phase === 'delivered' ? '✓ ' : ''}{phaseLabel(r.phase, r.facts.kind)}</span>
+                        <span className={`chip ${r.phase === 'delivered' ? 'done' : ''}`.trim()}>{r.facts.byFamily ? 'By family' : `${r.phase === 'delivered' ? '✓ ' : ''}${phaseLabel(r.phase, r.facts.kind)}`}</span>
                       </td>
                       <td className="r mono">
                         {r.facts.materialUnits ? `${Math.round(r.facts.materialUnits)} g` : '—'}
@@ -454,7 +455,7 @@ function SeriesCard({
           <div className="btnrow" style={{ marginTop: 10, alignItems: 'flex-end' }}>
             <div className="fld" style={{ margin: 0, flex: 1, minWidth: 200, maxWidth: 420 }}>
               <label className="lbl" htmlFor={`add-piece-${series.id}`}>
-                Add a piece to {series.name}
+                Add a family to {series.name}
               </label>
               <input
                 id={`add-piece-${series.id}`}
@@ -472,7 +473,7 @@ function SeriesCard({
               disabled={!piece.trim()}
               onClick={() => onAddPiece(piece.trim())}
             >
-              Start the piece
+              Start the family
             </button>
             {inProgress > 0 && (
               <span className="pmeta" style={{ marginLeft: 'auto' }}>
@@ -660,7 +661,7 @@ function OneSeries({
                     </span>
                   </td>
                   <td>
-                    <span className={`chip ${r.phase === 'delivered' ? 'done' : ''}`.trim()}>{r.phase === 'delivered' ? '✓ ' : ''}{phaseLabel(r.phase, r.facts.kind)}</span>
+                    <span className={`chip ${r.phase === 'delivered' ? 'done' : ''}`.trim()}>{r.facts.byFamily ? 'By family' : `${r.phase === 'delivered' ? '✓ ' : ''}${phaseLabel(r.phase, r.facts.kind)}`}</span>
                   </td>
                   <td className="r mono">{r.facts.materialUnits ? `${Math.round(r.facts.materialUnits)} g` : '—'}</td>
                   <td className="r mono">
@@ -677,7 +678,7 @@ function OneSeries({
       <div className="btnrow" style={{ marginTop: 12, alignItems: 'flex-end' }}>
         <div className="fld" style={{ margin: 0, flex: 1, minWidth: 220, maxWidth: 420 }}>
           <label className="lbl" htmlFor="new-piece">
-            Add a piece to {series.name}
+            Add a family to {series.name}
           </label>
           <input
             id="new-piece"
@@ -692,16 +693,13 @@ function OneSeries({
           disabled={!piece.trim()}
           onClick={() =>
             void guard(async () => {
-              const id = await createInHouseJob(ctx.shop.id, {
-                title: piece,
-                seriesId: series.id,
-              })
+              const { jobId: id } = await startFamily(ctx.shop.id, api, piece, series.id)
               setPiece('')
               navigate(`/project/${id}`)
             })
           }
         >
-          Start the piece
+          Start the family
         </button>
       </div>
 
@@ -733,10 +731,7 @@ function OneSeries({
               money={money}
               onAddPiece={(title) =>
                 void guard(async () => {
-                  const id = await createInHouseJob(ctx.shop.id, {
-                    title,
-                    seriesId: k.id,
-                  })
+                  const { jobId: id } = await startFamily(ctx.shop.id, api, title, k.id)
                   navigate(`/project/${id}`)
                 })
               }

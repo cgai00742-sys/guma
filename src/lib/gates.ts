@@ -579,6 +579,8 @@ const plainMoney = (n: number): string =>
  * thing that caused it is fixed.
  */
 export function flagsFor(f: ProjectFacts, now: Date = new Date(), money: (n: number) => string = plainMoney): Flag[] {
+  // By family there are no stages to be late or stuck in (Chach, 23 Dec 2026).
+  if (f.byFamily) return []
   const out: Flag[] = []
   const delivered = f.phase === 'delivered'
   /**

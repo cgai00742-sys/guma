@@ -84,6 +84,8 @@ async function board(phase: 'design' | 'review') {
   } as never)
   const ctx = await data.loadShopContext()
   const jobId = await data.createInHouseJob(ctx.shop.id, { title: 'Birthday map', brief: null })
+  // Only client work is a board; the shop's own goes by family (23 Dec 2026).
+  currentDb.sqlite.prepare("update jobs set kind = 'client' where id = ?").run(jobId)
   if (phase !== 'design') await data.updateJobPhase(ctx.shop.id, jobId, ctx.profile.id, phase)
   const { default: Pipeline } = await import('./Pipeline')
   render(
@@ -105,33 +107,33 @@ async function board(phase: 'design' | 'review') {
 
 it('asks why before a card goes back, and keeps the reason', async () => {
   const { dropOn, phaseNow, jobId, user } = await board('review')
-  dropOn(/working/i)
-  const dlg = await screen.findByRole('dialog', { name: /move back to working/i })
+  dropOn(/^make/i)
+  const dlg = await screen.findByRole('dialog', { name: /move back to in build/i })
   expect(phaseNow()).toBe('review')
   const go = within(dlg).getByRole('button', { name: /^move back$/i }) as HTMLButtonElement
   expect(go.disabled).toBe(true)
   await user.type(within(dlg).getByLabelText(/why is it going back/i), 'Moved by mistake')
   await user.click(go)
-  await waitFor(() => expect(phaseNow()).toBe('design'))
+  await waitFor(() => expect(phaseNow()).toBe('building'))
   const notes = currentDb.sqlite.prepare('select * from job_events where job_id = ?').all(jobId)
   expect(JSON.stringify(notes)).toContain('Moved by mistake')
 })
 
 it('leaves the card where it was when the person changes their mind', async () => {
   const { dropOn, phaseNow, user } = await board('review')
-  dropOn(/working/i)
-  const dlg = await screen.findByRole('dialog', { name: /move back to working/i })
-  await user.click(within(dlg).getByRole('button', { name: /leave it in made/i }))
+  dropOn(/^make/i)
+  const dlg = await screen.findByRole('dialog', { name: /move back to in build/i })
+  await user.click(within(dlg).getByRole('button', { name: /leave it in review/i }))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(phaseNow()).toBe('review')
 })
 
 it('says what is left before the next stage, and lets the person decide', async () => {
   const { dropOn, phaseNow, user } = await board('design')
-  dropOn(/^made/i)
-  const dlg = await screen.findByRole('dialog', { name: /left before made/i })
+  dropOn(/^make/i)
+  const dlg = await screen.findByRole('dialog', { name: /left before scheduled/i })
   expect(within(dlg).getAllByRole('listitem').length).toBeGreaterThan(0)
   expect(phaseNow()).toBe('design')
   await user.click(within(dlg).getByRole('button', { name: /move it anyway/i }))
-  await waitFor(() => expect(phaseNow()).toBe('review'))
+  await waitFor(() => expect(phaseNow()).toBe('scheduled'))
 })

@@ -14,10 +14,12 @@
  */
 import type * as Local from './data.local'
 import type { ShopContext } from './data.types'
+import { startFamily } from './making'
 
-export type StartApi = Pick<typeof Local, 'listJobs' | 'listClients' | 'createInHouseJob' | 'nextJobRef' | 'saveQuote' | 'takeProjectIn' | 'addProjectNote'>
+export type StartApi = Pick<typeof Local, 'listJobs' | 'listClients' | 'createInHouseJob' | 'setJobByFamily' | 'listFamilies' | 'saveFamily' | 'nextJobRef' | 'saveQuote' | 'takeProjectIn' | 'addProjectNote'>
 
-export type StartInput = { kind: 'inhouse'; title: string } | { kind: 'client'; title: string; clientName: string }
+/** 'family': made again in sizes and colors. 'inhouse': built once. */
+export type StartInput = { kind: 'family'; title: string } | { kind: 'inhouse'; title: string } | { kind: 'client'; title: string; clientName: string }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
@@ -37,9 +39,14 @@ export async function clientNamed(ctx: ShopContext, api: Pick<StartApi, 'listCli
 export async function startProject(ctx: ShopContext, api: StartApi, input: StartInput, from: string): Promise<string> {
   const title = input.title.trim()
   if (!title) throw new Error('Give the project a name.')
+  if (input.kind === 'family') return (await startFamily(ctx.shop.id, api, title, null)).jobId
   const dupe = await projectNamed(ctx, api, title)
   if (dupe) throw new Error(`You already have a project called “${dupe.title}” — pick it from the list.`)
-  if (input.kind === 'inhouse') return api.createInHouseJob(ctx.shop.id, { title })
+  if (input.kind === 'inhouse') {
+    const jobId = await api.createInHouseJob(ctx.shop.id, { title })
+    await api.setJobByFamily(ctx.shop.id, jobId, false)
+    return jobId
+  }
 
   const clientName = input.clientName.trim()
   if (!clientName) throw new Error('Say who the client is.')

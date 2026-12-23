@@ -27,6 +27,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   createInHouseJob,
+  setJobByFamily,
   listChannels,
   saveChannel,
   saveMaterial,
@@ -410,6 +411,7 @@ export default function Wizard({
     setBusy(true)
     try {
       const jobId = await createInHouseJob(shopId, { title: 'First job', brief: null })
+      await setJobByFamily(shopId, jobId, false)
       onSaved()
       leave(`/project/${jobId}`)
     } catch (e) {

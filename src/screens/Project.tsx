@@ -110,6 +110,7 @@ import {
   listShelf,
   listColors,
   listFamilies,
+  setJobByFamily,
   type ProductRow,
   type PaymentInput,
   type PaymentKind,
@@ -287,7 +288,9 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
       ])
       setStock(mats)
       setHolds(held)
-      setDetail(d)
+      // By family there is no stage, whatever it was left at: the page always
+      // reads as work in progress, ready for the next plate. Nothing is saved.
+      setDetail(d.facts.byFamily ? { ...d, phase: 'design', facts: { ...d.facts, phase: 'design' } } : d)
       setAllRows(rows)
       setAllSeries(series)
       setError(null)
@@ -333,7 +336,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     return { plan, facts, gate, left }
   }, [detail, stock, holds, rates])
   /** The sections the next stage is waiting on, by their fold. */
-  const needed = now && detail ? now.left.flatMap((i) => sectionsFor(i.key, detail.phase, detail.facts.kind).slice(0, 1)) : []
+  const needed = now && detail && !detail.facts.byFamily ? now.left.flatMap((i) => sectionsFor(i.key, detail.phase, detail.facts.kind).slice(0, 1)) : []
   const unrecordedFiles = detail ? groupSliceFiles(detail.slices, detail.runs).filter((g) => !g.recorded).length : 0
   // Finished projects open differently from live ones: a delivered project
   // is a record behind a summary, not a control panel.
@@ -388,6 +391,8 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
   // is fixed at the source -- this is the backstop, so that no other path
   // that creates in-house work can bring the bug back on screen.
   const isDraft = !facts.takenInAt && facts.kind !== 'inhouse'
+  /** Read by family (0059): its prints and costs, with no stages. */
+  const byFamily = !!facts.byFamily
   const flags = flagsFor(facts, new Date(), money)
   const gate = shown === detail.phase ? liveGate : gateStatus(shown, detail.gates[shown] ?? {}, facts)
 
@@ -395,6 +400,20 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     setBusy(true)
     try {
       await updateProjectFields(ctx.shop.id, jobId, fields, ctx.profile.id)
+      await reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** A family's project, a build with stages, or (null) back to the list of
+   *  projects to sort. Nothing recorded on it changes. */
+  async function goByFamily(to: boolean | null) {
+    setBusy(true)
+    try {
+      await setJobByFamily(ctx.shop.id, jobId, to)
       await reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -671,7 +690,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
   // A check sits in the section that settles it, so it is ticked off where
   // the work is. Only for the stage the project is in: a tick is saved
   // against the stage on screen.
-  const inPlace = shown === detail.phase
+  const inPlace = shown === detail.phase && !byFamily
   const work = workFor(detail.phase, detail.facts.kind)
   const homeOf = (item: ResolvedGateItem) => sectionsFor(item.key, detail.phase, detail.facts.kind).filter((x) => work.includes(x))
   const checksIn = (sec: Section, inRecord = false) => {
@@ -684,14 +703,15 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
     )
   }
   const leftIn = (sec: Section, inRecord = false) => {
-    const n = inRecord ? 0 : left.filter((i) => homeOf(i)[0] === sec).length
+    const n = inRecord || byFamily ? 0 : left.filter((i) => homeOf(i)[0] === sec).length
     return n === 0 ? null : <span className="todo-chip">{n} to do</span>
   }
   // Asked once it is made, not before (Chach, 22 Dec 2026), and kept as the
   // answer to that check. Units on the Shelf say yes by themselves; a tick
   // from before the question meant nothing to sell.
   const saleGate = detail.gates.review?.made
-  const sale: Sale =
+  // By family, each piece is placed on its own line: nothing to ask here.
+  const sale: Sale = byFamily ? 'later' :
     facts.unitsMade > 0 || saleGate?.note === FOR_SALE ? 'yes' : saleGate?.checked ? 'no' : detail.phase === 'design' ? 'later' : 'ask'
   const sectionView: Record<Section, (inRecord: boolean) => React.ReactNode> = {
     brief: (inRecord) => (
@@ -1450,7 +1470,28 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           progresses through the phases"). It still takes plates at any
           stage, until it is archived. */}
       {mine ? (
-        <InHouseSteps detail={detail} busy={busy} onBack={moveBack} />
+        <>
+          {byFamily ? (
+            <div className="attn" style={{ marginTop: 12 }}>
+              <span>
+                <b>This goes by family, with no stages.</b> Its prints, dates and costs are here. Where each piece is, and what still needs a place, is on{' '}
+                <Link to="/projects">In-house</Link>.{' '}
+                <button type="button" className="linkbtn" style={{ width: 'auto', marginTop: 0 }} disabled={busy} onClick={() => void goByFamily(false)}>
+                  It’s a one-off build, give it stages
+                </button>
+              </span>
+            </div>
+          ) : (
+            <>
+              <InHouseSteps detail={detail} busy={busy} onBack={moveBack} />
+              {facts.byFamily === false && (
+                <button type="button" className="linkbtn" style={{ width: 'auto', fontSize: 11 }} disabled={busy} onClick={() => void goByFamily(null)} title="It goes to the sorting list on In-house, where you say what each piece is.">
+                  I make this again, sort it into a family…
+                </button>
+              )}
+            </>
+          )}
+        </>
       ) : (
       <div className="stepper" style={{ marginTop: 12, opacity: isDraft ? 0.45 : 1 }}>
         {ladder.map((p, i) => {
@@ -1509,7 +1550,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
 
       {/* Where it stands, in a line. The checks are in their sections and
           the way forward is at the end of the page. */}
-      {!isDraft && (
+      {!isDraft && !byFamily && (
         <div style={{ marginTop: 8, fontSize: 13 }} role="status" aria-label="What is next">
           {liveGate.next === null ? (
             mine || !unsettledMoney(facts, money) ? (
@@ -1735,7 +1776,7 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
       ))}
 
       {/* ---- the gate: last, so it is the thing the page ends on ---- */}
-      {detail.phase !== 'delivered' && (
+      {detail.phase !== 'delivered' && !byFamily && (
         <>
       {/* ---- the gate ---- */}
       <details className="sec fold" style={{ marginTop: 18 }}
@@ -1885,7 +1926,9 @@ export default function Project({ ctx }: { ctx: ShopContext }) {
           {mine
             ? facts.archivedAt
               ? 'Archived.'
-              : `Phase: ${label(detail.phase)}. It keeps taking plates until you archive it.`
+              : byFamily
+                ? 'By family. It keeps taking plates until you archive it.'
+                : `Phase: ${label(detail.phase)}. It keeps taking plates until you archive it.`
             : !isDraft
               ? `Phase: ${label(detail.phase)}.`
               : 'A draft has no checklist yet. It gets one when you start the project.'}

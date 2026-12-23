@@ -581,8 +581,8 @@ describe('a master program — BathyTopo', () => {
     await user.type(await screen.findByLabelText(/start a series inside BathyTopo/i), 'Hawaiian Islands')
     await user.click(screen.getAllByRole('button', { name: /^start it$/i })[0])
     await user.click(await screen.findByRole('link', { name: /Hawaiian Islands/ }))
-    await user.type(await screen.findByLabelText(/add a piece to Hawaiian Islands/i), 'Maui')
-    await user.click(screen.getByRole('button', { name: /start the piece/i }))
+    await user.type(await screen.findByLabelText(/add a family to Hawaiian Islands/i), 'Maui')
+    await user.click(screen.getByRole('button', { name: /start the family/i }))
 
     // Lands on Maui: an ordinary project at its first stage, with the way
     // back up one click per level.
@@ -656,7 +656,7 @@ describe('a master program — BathyTopo', () => {
     expect(screen.queryByRole('link', { name: 'Guam' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Show BathyTopo' }))
     expect(screen.getByRole('link', { name: 'Guam' })).toBeDefined()
-    expect(screen.getByLabelText(/add a piece to BathyTopo/i)).toBeDefined()
+    expect(screen.getByLabelText(/add a family to BathyTopo/i)).toBeDefined()
     // The series inside it sits within, folded in turn.
     expect(screen.queryByRole('link', { name: 'Maui' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Show Hawaiian Islands' }))

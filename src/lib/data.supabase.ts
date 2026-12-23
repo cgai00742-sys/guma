@@ -34,9 +34,9 @@ import { decodeProgress, encodeProgress, type ProgressPoint } from './gcodeWalk'
 // backends share one definition and cannot drift on what a valid run is.
 import type { SeriesRow, SeriesInput, StockHoldRow, StockHoldInput } from './data.types'
 import type { ColorInput, FamilyInput, ProductFamily, ShopColor } from './data.types'
-import { cleanColorName, cleanEtsyColor, cleanHex, cleanScale, colorGuess } from './families'
+import { cleanColorName, cleanEtsyColor, cleanHex, cleanScale, cleanSetOf, colorGuess, makingItem } from './families'
 import { checkPhotoData, inboxFileSummary, parseJsonObject, type InboxPhotoKind, type InboxPictures, type InboxAddInput, type InboxDecision, type InboxFacts, type InboxRow, type InboxStatus } from './data.types'
-import { describeHolds, quoteBases, uniqueLabel, validateMadeItems, shelfNote, type SectionAssign, type SectionMoveResult, type MadeItemRow, type MadeItemInput, type AssemblyRow, type AssemblyInput, type ItemPlace, type MadeStatus, type ProductPatch } from './data.types'
+import { describeHolds, quoteBases, uniqueLabel, validateMadeItems, shelfNote, type SectionAssign, type SectionMoveResult, type MadeItemRow, type MadeItemInput, type MakingData, type AssemblyRow, type AssemblyInput, type ItemPlace, type MadeStatus, type ProductPatch } from './data.types'
 import { NeedsSetup, asClientKind, validateRun, validateHours, runEventBody, describeRunCorrection, validateRevision, CHANGE_CAUSE_LABEL, sameSliceFile, type ShopContext, type SetupPayload, type Shop, type RateCardRow, type PrinterRow, type PrinterInput, type Profile } from './data.types'
 export {
   NeedsSetup,
@@ -640,9 +640,7 @@ export async function listJobs(shopId: string): Promise<JobListRow[]> {
   }))
 }
 
-const JOB_SELECT = `id, ref, title, brief, kind, created_at, updated_at, taken_in_at, phase, priority,
-   asset_origin, poc, needed_by, window_from, window_locked, at_risk, over_ceiling, printer_id, archived_at, related_to, series_id,
-   delivery_on, delivery_how, delivery_cost,
+const JOB_SELECT = `*,
    clients!inner ( id, name, kind, contact, email, phone ),
    quotes ( id, version, status, total, design_billing, design_qty, revisions_incl, quantity,
             material_id, printer_id, units_per_part, print_hrs_part, finishing_hrs,
@@ -738,6 +736,7 @@ function factsFrom(
   return {
     phase: r.phase,
     kind: r.kind === 'inhouse' ? 'inhouse' : 'client',
+    ...(r.by_family == null ? {} : { byFamily: !!r.by_family }),
     priority: r.priority,
     createdAt: r.created_at,
     takenInAt: r.taken_in_at ?? null,
@@ -3208,11 +3207,11 @@ export async function saveChannel(shopId: string, next: ChannelInput): Promise<C
   }
 }
 
-export async function listShelf(shopId: string): Promise<ProductRow[]> {
+export async function listShelf(shopId: string, all = false): Promise<ProductRow[]> {
   const [products, stock] = await Promise.all([
     supabase
       .from('products')
-      .select('id, name, design_job_id, design_cost, design_hours, archived, family_id, scale')
+      .select('*')
       .eq('shop_id', shopId)
       .order('archived')
       .order('name'),
@@ -3263,7 +3262,8 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
     }
   })
 
-  return (products.data ?? []).map((p) => {
+  const stocked = new Set(batches.map((b) => b.product_id))
+  return (products.data ?? []).filter((p) => all || !p.making_only || stocked.has(String(p.id))).map((p) => {
     const photos = photosOf(String(p.id))
     return {
     id: String(p.id),
@@ -3274,6 +3274,8 @@ export async function listShelf(shopId: string): Promise<ProductRow[]> {
     archived: p.archived ? 1 : 0,
     family_id: (p as { family_id?: string | null }).family_id ? String((p as { family_id?: string | null }).family_id) : null,
     scale: (p as { scale?: string | null }).scale ?? null,
+    making_only: p.making_only ? 1 : 0,
+    set_of: p.set_of == null ? null : Number(p.set_of),
     photo: photos[0]?.image ?? null,
     photos,
     batches: batches.filter((b) => b.product_id === String(p.id)),
@@ -3291,6 +3293,8 @@ export async function saveProduct(shopId: string, next: ProductInput): Promise<s
     design_cost: next.designCost ?? null,
     design_hours: next.designHours ?? null,
     archived: next.archived === true,
+    ...(!next.id && next.makingOnly ? { making_only: true } : {}),
+    ...(!next.id && next.setOf != null ? { set_of: cleanSetOf(next.setOf) } : {}),
   }
   const query = next.id
     ? supabase.from('products').update(row).eq('id', next.id).eq('shop_id', shopId)
@@ -3447,8 +3451,8 @@ export async function recolorPieces(shopId: string, batchId: string, units: numb
 }
 
 export async function listFamilies(shopId: string): Promise<ProductFamily[]> {
-  const rows = must(await supabase.from('product_families').select('id, name, series_id, sort, archived').eq('shop_id', shopId).order('archived').order('sort').order('name')) as any[]
-  return (rows ?? []).map((r) => ({ id: String(r.id), name: String(r.name), series_id: r.series_id ? String(r.series_id) : null, sort: Number(r.sort), archived: r.archived ? 1 : 0 }))
+  const rows = must(await supabase.from('product_families').select('*').eq('shop_id', shopId).order('archived').order('sort').order('name')) as any[]
+  return (rows ?? []).map((r) => ({ id: String(r.id), name: String(r.name), series_id: r.series_id ? String(r.series_id) : null, sort: Number(r.sort), archived: r.archived ? 1 : 0, job_id: r.job_id ? String(r.job_id) : null }))
 }
 
 export async function saveFamily(shopId: string, familyId: string | null, input: FamilyInput): Promise<string> {
@@ -3458,18 +3462,91 @@ export async function saveFamily(shopId: string, familyId: string | null, input:
     const all = await listFamilies(shopId)
     if (all.some((f) => !f.archived && f.id !== familyId && f.name.toLowerCase() === name.toLowerCase())) throw new Error(`There is already a family called ${name}.`)
   }
+  if (input.jobId) await ownWork(shopId, [input.jobId])
   if (!familyId) {
     if (!name) throw new Error('A family needs a name.')
-    const made = must(await supabase.from('product_families').insert({ shop_id: shopId, name, series_id: input.seriesId ?? null }).select('id').single()) as { id: string }
+    const made = must(await supabase.from('product_families').insert({ shop_id: shopId, name, series_id: input.seriesId ?? null, ...(input.jobId ? { job_id: input.jobId } : {}) }).select('id').single()) as { id: string }
     return String(made.id)
   }
   const row: Record<string, unknown> = {}
   if (name) row.name = name
   if (input.archived !== undefined) row.archived = input.archived
   if (input.seriesId !== undefined) row.series_id = input.seriesId
+  if (input.jobId !== undefined) row.job_id = input.jobId
   if (Object.keys(row).length) must(await supabase.from('product_families').update(row).eq('id', familyId).eq('shop_id', shopId))
   if (input.seriesId !== undefined) must(await supabase.from('products').update({ series_id: input.seriesId }).eq('family_id', familyId).eq('shop_id', shopId))
   return familyId
+}
+
+/* ---- in-house work by family (0059) -- see data.local.ts ------------- */
+
+async function ownWork(shopId: string, jobIds: string[]): Promise<void> {
+  const ids = [...new Set(jobIds)]
+  const rows = must(await supabase.from('jobs').select('id, kind').eq('shop_id', shopId).in('id', ids)) as { id: string; kind: string }[]
+  if (rows.length !== ids.length) throw new Error('That project no longer exists.')
+  if (rows.some((j) => j.kind !== 'inhouse')) throw new Error('Only your own work goes by family. Client projects keep their stages.')
+}
+
+/** A read answers at most a thousand rows, so it is taken in pages. */
+async function everyRow(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>): Promise<any[]> {
+  const out: any[] = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999)
+    if (error) throw error
+    const rows = (data ?? []) as any[]
+    out.push(...rows)
+    if (rows.length < 1000) return out
+  }
+}
+
+export async function listMaking(shopId: string): Promise<MakingData> {
+  const [items, runs, batches, assemblies] = await Promise.all([
+    everyRow((a, b) =>
+      supabase.from('made_items').select('*, jobs!inner ( kind ), print_runs ( started_at )').eq('shop_id', shopId).eq('jobs.kind', 'inhouse').order('created_at', { ascending: false }).order('id').range(a, b),
+    ),
+    everyRow((a, b) =>
+      supabase.from('print_runs').select('id, job_id, jobs!inner ( kind )').eq('shop_id', shopId).eq('jobs.kind', 'inhouse').in('outcome', ['failed', 'cancelled']).order('id').range(a, b),
+    ),
+    everyRow((a, b) => supabase.from('batches').select('id, product_id, color_id').eq('shop_id', shopId).order('id').range(a, b)),
+    everyRow((a, b) => supabase.from('assemblies').select('id, status, batch_id').eq('shop_id', shopId).order('id').range(a, b)),
+  ])
+  const batch = new Map(batches.map((b) => [b.id, b]))
+  const asm = new Map(assemblies.map((a) => [a.id, a]))
+  const withPieces = new Set(items.map((m) => m.run_id))
+  return {
+    items: items
+      .map((m) => {
+        const a = asm.get(m.assembly_id)
+        const b = batch.get(m.batch_id) ?? batch.get(a?.batch_id)
+        return makingItem({
+          ...m,
+          asm_status: a?.status ?? null,
+          asm_batch: a?.batch_id ?? null,
+          product_id: b?.product_id ?? m.product_id ?? null,
+          color_id: b?.color_id ?? m.color_id ?? null,
+          printed_on: m.print_runs?.started_at ?? m.created_at,
+        })
+      })
+      .sort((x, y) => (y.printedOn ?? '').localeCompare(x.printedOn ?? '')),
+    lostRuns: runs.filter((r) => !withPieces.has(r.id)).map((r) => ({ runId: r.id, jobId: r.job_id })),
+  }
+}
+
+export async function fileItems(shopId: string, ids: string[], to: { productId?: string | null; colorId?: string | null }): Promise<void> {
+  if (!ids.length) return
+  const rows = must(await supabase.from('made_items').select('id, job_id, status').eq('shop_id', shopId).in('id', ids)) as { job_id: string; status: string }[]
+  if (rows.length !== new Set(ids).size) throw new Error('Some of those pieces no longer exist.')
+  if (rows.some((r) => r.status === 'shelved')) throw new Error('Some of those are on the Shelf. Change them there.')
+  await ownWork(shopId, rows.map((r) => r.job_id))
+  const patch: Record<string, unknown> = {}
+  if (to.productId !== undefined) patch.product_id = to.productId
+  if (to.colorId !== undefined) patch.color_id = to.colorId
+  if (Object.keys(patch).length) must(await supabase.from('made_items').update(patch).eq('shop_id', shopId).in('id', ids))
+}
+
+export async function setJobByFamily(shopId: string, jobId: string, byFamily: boolean | null): Promise<void> {
+  await ownWork(shopId, [jobId])
+  must(await supabase.from('jobs').update({ by_family: byFamily }).eq('id', jobId).eq('shop_id', shopId))
 }
 
 export async function deleteFamily(shopId: string, familyId: string): Promise<void> {

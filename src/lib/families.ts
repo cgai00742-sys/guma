@@ -5,7 +5,7 @@
  * one color from the shop's shared list. Everything here is pure: the screens
  * and both backends lean on it, and the tests read it directly.
  */
-import type { BatchRow, ShopColor } from './data.types'
+import type { BatchRow, MadeStatus, MakingItem, ShopColor } from './data.types'
 
 /**
  * Etsy's own color names, the values its "Primary color" property and its
@@ -97,6 +97,41 @@ export function withScale(text: string, scale: string): string {
 /** Two names that each give a scale, and not the same one. */
 export function scalesClash(a: string | null, b: string | null): boolean {
   return !!a && !!b && a !== b
+}
+
+/** How many pieces make one: a whole number above 1, or null for one each. */
+export function cleanSetOf(n: number | null | undefined): number | null {
+  const v = Math.floor(Number(n ?? 1))
+  return Number.isFinite(v) && v > 1 ? v : null
+}
+
+/** A piece as either database hands it over, for the In-house page. A piece
+ *  in a finished set that was kept is kept; in one on the Shelf it is done,
+ *  because the set's own batch counts it. */
+export function makingItem(r: {
+  id: string
+  job_id: string
+  run_id: string | null
+  label: string
+  unit_cost: number
+  status: MadeStatus
+  asm_status: 'open' | 'done' | null
+  asm_batch: string | null
+  product_id: string | null
+  color_id: string | null
+  printed_on: string | null
+}): MakingItem {
+  return {
+    id: r.id,
+    jobId: r.job_id,
+    runId: r.run_id,
+    label: r.label,
+    unitCost: Number(r.unit_cost),
+    status: r.status !== 'assembled' ? r.status : r.asm_status !== 'done' ? 'set' : r.asm_batch ? 'done' : 'kept',
+    productId: r.product_id,
+    colorId: r.color_id,
+    printedOn: r.printed_on ? String(r.printed_on).slice(0, 10) : null,
+  }
 }
 
 function trimNum(n: number): string {

@@ -29,7 +29,7 @@ import HoursInput from '../components/HoursInput'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { clearDraft, loadDraft, saveDraft } from '../lib/intakeDraft'
 import { lessonFrom } from '../lib/loop'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   buildRatesSnapshot,
   makeMoney,
@@ -44,6 +44,7 @@ import {
 import {
   ceilingCheck,
   createInHouseJob,
+  setJobByFamily,
   listClients,
   listSeries,
   type SeriesRow,
@@ -648,6 +649,9 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
           // The loop's return step: the next piece continues from the last.
           ...(nextFrom ? { relatedTo: nextFrom } : {}),
         })
+        // A project started here is made once. What repeats in sizes and
+        // colors is a family, started on In-house or in a series.
+        await setJobByFamily(ctx.shop.id, jobId, false)
         done.current = true
         await clearDraft(draftKey)
         navigate(`/project/${jobId}`)
@@ -965,6 +969,12 @@ export default function Intake({ ctx, onCtxChanged }: { ctx: ShopContext; onCtxC
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="pane" style={{ margin: 0 }}>
             <h3>{inHouse ? 'What you are making' : 'The job'}</h3>
+            {inHouse && (
+              <div className="hint" style={{ marginBottom: 8 }}>
+                This starts a one-off build. For something you make again in sizes or colors, like Maui,{' '}
+                <Link to="/projects">add a family on In-house</Link> instead.
+              </div>
+            )}
             {inHouse && (
               <div className="hint" style={{ margin: '0 0 10px' }}>
                 Only the name is needed to start. No quote, no client, no invoice: log the prints and hours as

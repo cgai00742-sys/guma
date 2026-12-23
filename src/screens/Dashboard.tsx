@@ -470,7 +470,8 @@ function summarize(
 ) {
   if (!jobs || !materials || !shelf) return null
 
-  const live = jobs.filter((j) => j.facts.takenInAt && j.facts.phase !== 'delivered')
+  // Work by family has no stages, so it is never one of the open projects.
+  const live = jobs.filter((j) => j.facts.takenInAt && j.facts.phase !== 'delivered' && !j.facts.byFamily)
   const delivered = jobs.filter((j) => j.facts.phase === 'delivered')
 
   // COGS is the cost of work that actually left the shop. Work in progress

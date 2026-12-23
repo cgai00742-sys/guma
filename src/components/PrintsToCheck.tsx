@@ -21,12 +21,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import * as data from '../lib/data'
-import { listInbox, decideInbox, setInboxStatus, listJobs, listAssemblies, listClients, listShelf } from '../lib/data'
-import type { AssemblyRow, ClientRow, InboxDecision, InboxRow, JobListRow, ProductRow, ShopContext } from '../lib/data.types'
+import { listInbox, decideInbox, setInboxStatus, listJobs, listAssemblies, listClients, listShelf, listFamilies, listColors } from '../lib/data'
+import type { AssemblyRow, ClientRow, InboxDecision, InboxRow, JobListRow, ProductFamily, ProductRow, ShopColor, ShopContext } from '../lib/data.types'
 import { placeOf } from '../lib/data.types'
 import { startProject, type StartInput } from '../lib/startProject'
 import { plateName, withGuesses, wrongScale, type GuessedRow } from '../lib/plateName'
 import { approveInbox, measureKeptFiles, notReady, objectCalls } from '../lib/printInbox'
+import { addLine, familyHome, guessLine, newLineFrom } from '../lib/making'
+import ColorPick from './ColorPick'
+import { LineFields } from './InHouse'
 import { Flash, useFlash } from './Saving'
 import { SizeNote } from './PieceSizes'
 import { PrintPictures } from './PrintPhotos'
@@ -95,7 +98,8 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
     const list = Array.isArray(r) ? r : []
     latest.current = Object.fromEntries(list.map((x) => [x.id, x.decision]))
     setEvery(list)
-    setJobs(j.filter((x) => x.phase !== 'delivered'))
+    // A family's project takes prints whatever stage it was left at.
+    setJobs(j.filter((x) => x.phase !== 'delivered' || x.facts.byFamily))
   }, [ctx.shop.id])
   useEffect(() => {
     // Read safely: a shop whose data layer has no Inbox shows no section.
@@ -130,7 +134,8 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
   }, [rows, assemblies, ctx.shop.id])
 
   const shown = useMemo(() => (rows ?? []).filter((r) => !only || r.decision.jobId === only || r.suggestedJobId === only), [rows, only])
-  const ready = shown.filter((r) => !notReady(r))
+  const byFamily = (r: InboxRow) => jobs.some((j) => j.jobId === r.decision.jobId && !!j.facts.byFamily)
+  const ready = shown.filter((r) => !notReady(r, byFamily(r)))
   const guessable = shown.filter((r) => !r.decision.jobId && r.suggestedJobId && jobs.some((j) => j.jobId === r.suggestedJobId))
   const jobName = (id: string | null | undefined) => {
     const j = jobs.find((x) => x.jobId === id)
@@ -217,13 +222,55 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
     }
   }
 
-  // What is on the Shelf, for "the good pieces go".
+  // What is on the Shelf, for "the good pieces go", and the families, sizes
+  // and colors in-house pieces are filed under.
   const [products, setProducts] = useState<ProductRow[]>([])
+  const [families, setFamilies] = useState<ProductFamily[]>([])
+  const [colors, setColors] = useState<ShopColor[]>([])
+  const reloadLines = useCallback(async () => {
+    const [p, f, c] = await Promise.all([listShelf(ctx.shop.id, true), listFamilies(ctx.shop.id), listColors(ctx.shop.id)])
+    setProducts(Array.isArray(p) ? p.filter((x) => !x.archived) : [])
+    setFamilies(Array.isArray(f) ? f.filter((x) => !x.archived) : [])
+    setColors(Array.isArray(c) ? c : [])
+  }, [ctx.shop.id])
   useEffect(() => {
     Promise.resolve()
-      .then(() => listShelf(ctx.shop.id))
-      .then((p) => setProducts(Array.isArray(p) ? p.filter((x) => !x.archived) : []), () => {})
-  }, [ctx.shop.id, rows?.length])
+      .then(reloadLines)
+      .catch(() => {})
+  }, [reloadLines, rows?.length])
+
+  /** A family picked: its prints go on the one project behind it. */
+  async function pickFamily(row: InboxRow, familyId: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      const jobId = await familyHome(ctx.shop.id, data, familyId)
+      setJobs((await listJobs(ctx.shop.id)).filter((x) => x.phase !== 'delivered' || x.facts.byFamily))
+      await reloadLines()
+      await decide(row, { jobId })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** A size or layout started from a print, and that piece put on it. */
+  async function startLine(row: InboxRow, label: string, familyId: string, line: { layout: string; scale: string; setOf: number | null }): Promise<boolean> {
+    setBusy(true)
+    setError(null)
+    try {
+      const id = await addLine(ctx.shop.id, data, families.find((f) => f.id === familyId) ?? null, line)
+      await reloadLines()
+      await decide(row, { lines: { ...((latest.current[row.id] ?? row.decision).lines ?? {}), [label]: id } })
+      return true
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
 
   // Clients, for the "For a client" form -- read when first wanted.
   const [clients, setClients] = useState<ClientRow[] | null>(null)
@@ -241,15 +288,18 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
     setError(null)
     try {
       const jobId = await startProject(ctx, data, input, 'Prints to check')
-      setJobs(await listJobs(ctx.shop.id).then((j) => j.filter((x) => x.phase !== 'delivered')))
+      setJobs(await listJobs(ctx.shop.id).then((j) => j.filter((x) => x.phase !== 'delivered' || x.facts.byFamily)))
       if (input.kind === 'client') setClients(null)
+      if (input.kind === 'family') await reloadLines()
       await decide(row, { jobId })
       const title = input.title.trim()
       setMade({ jobId, title })
       say(
         input.kind === 'client'
           ? `${title} started for ${(clients ?? []).find((c) => c.name.trim().toLowerCase() === input.clientName.trim().toLowerCase())?.name ?? input.clientName.trim()} — it is on the board at Intake, waiting for its quote.`
-          : `${title} started as your own project.`,
+          : input.kind === 'family'
+            ? `${title} is a family now, on In-house.`
+            : `${title} started as a one-off build.`,
       )
       return true
     } catch (e) {
@@ -375,6 +425,11 @@ export function PrintsToCheck({ ctx }: { ctx: ShopContext }) {
             clients={clients}
             wantClients={wantClients}
             products={products}
+            families={families}
+            colors={colors}
+            onColorsChanged={reloadLines}
+            onFamily={(id) => void pickFamily(row, id)}
+            onLine={(label, familyId, line) => startLine(row, label, familyId, line)}
           />
         ))}
         {shown.length > FIRST && (
@@ -401,6 +456,11 @@ function InboxCard({
   clients,
   wantClients,
   products,
+  families,
+  colors,
+  onColorsChanged,
+  onFamily,
+  onLine,
 }: {
   ctx: ShopContext
   row: GuessedRow
@@ -415,25 +475,33 @@ function InboxCard({
   clients: ClientRow[] | null
   wantClients: () => void
   products: ProductRow[]
+  families: ProductFamily[]
+  colors: ShopColor[]
+  onColorsChanged: () => Promise<void>
+  onFamily: (familyId: string) => void
+  onLine: (label: string, familyId: string, line: { layout: string; scale: string; setOf: number | null }) => Promise<boolean>
 }) {
   // The new-project form, open or not: what kind, its name, the client.
-  const [naming, setNaming] = useState<{ kind: 'inhouse' | 'client'; title: string; client: string } | null>(null)
+  const [naming, setNaming] = useState<{ kind: 'family' | 'inhouse' | 'client'; title: string; client: string } | null>(null)
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
-  const clash = naming && naming.title.trim() ? jobs.find((j) => same(j.title, naming.title)) : undefined
+  const clash = naming && naming.kind !== 'family' && naming.title.trim() ? jobs.find((j) => same(j.title, naming.title)) : undefined
   const known = naming?.kind === 'client' && naming.client.trim() ? (clients ?? []).find((c) => same(c.name, naming.client)) : undefined
-  const canCreate = !!naming && !!naming.title.trim() && !clash && (naming.kind === 'inhouse' || !!naming.client.trim())
+  const canCreate = !!naming && !!naming.title.trim() && !clash && (naming.kind !== 'client' || !!naming.client.trim())
   const listId = `clients-${row.id}`
   const calls = objectCalls(row)
   const failed = calls.filter((c) => c.call === 'failed')
-  const missing = notReady(row)
   const d = row.decision
   const decided = row.status !== 'new'
   const job = jobs.find((j) => j.jobId === d.jobId)
+  const byFamily = !!job?.facts.byFamily
+  const home = byFamily ? families.find((f) => f.job_id === job!.jobId) : undefined
+  const missing = notReady(row, byFamily)
   const inhouse = job?.facts.kind === 'inhouse'
   // The plate names the print: a 3MF reused for its settings keeps its old
   // file name (CG, 22 Dec).
   const plate = plateName(row)
-  const off = job ? wrongScale(row, job.title) : null
+  // A family holds every scale, so no plate is the wrong size for it.
+  const off = job && !byFamily ? wrongScale(row, job.title) : null
   const twin = off ? jobs.find((j) => same(j.title, off.twin)) : undefined
   const fileMaterial = row.materialText ?? 'the file’s'
   // Any answer here is the inspection: until one is given, nothing is
@@ -492,25 +560,41 @@ function InboxCard({
       {!decided && (
         <div className="grid2" style={{ marginTop: 10, gap: 12 }}>
           <div className="fld">
-            <label>Project</label>
+            <label>Family or project</label>
             {/* Names only: the reference number is for paperwork, the name
                 is how a project is found (CG, 25 Nov). The last option
                 starts one, for a print whose project does not exist yet. */}
             {naming == null ? (
               <select
-                value={d.jobId ?? ''}
+                aria-label="Project"
+                value={home ? `fam:${home.id}` : (d.jobId ?? '')}
                 onChange={(e) => {
                   if (e.target.value === '__new') setNaming({ kind: 'inhouse', title: row.newTitle, client: '' })
+                  else if (e.target.value === '__family') setNaming({ kind: 'family', title: newLineFrom(row.newTitle, row.newTitle, null, families).familyName, client: '' })
+                  else if (e.target.value.startsWith('fam:')) onFamily(e.target.value.slice(4))
                   else onDecide({ jobId: e.target.value || null })
                 }}
                 disabled={busy}
               >
                 <option value="">— not decided —</option>
-                {jobs.map((j) => (
-                  <option key={j.jobId} value={j.jobId}>
-                    {j.title}
-                  </option>
-                ))}
+                {families.length > 0 && (
+                  <optgroup label="Families you make">
+                    {families.map((f) => (
+                      <option key={f.id} value={`fam:${f.id}`}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Projects">
+                  {/* A project now read by family is reached through it. */}
+                  {jobs.filter((j) => !j.facts.byFamily || (j.jobId === d.jobId && !home)).map((j) => (
+                    <option key={j.jobId} value={j.jobId}>
+                      {j.title}
+                    </option>
+                  ))}
+                </optgroup>
+                <option value="__family">+ New family…</option>
                 <option value="__new">+ New project…</option>
               </select>
             ) : (
@@ -527,13 +611,16 @@ function InboxCard({
                   const input: StartInput =
                     naming.kind === 'client'
                       ? { kind: 'client', title: naming.title, clientName: naming.client }
-                      : { kind: 'inhouse', title: naming.title }
+                      : { kind: naming.kind, title: naming.title }
                   void onCreate(input).then((ok) => ok && setNaming(null))
                 }}
               >
                 <div className="seg" role="group" aria-label="Whose project">
+                  <button type="button" aria-pressed={naming.kind === 'family'} onClick={() => setNaming({ ...naming, kind: 'family' })}>
+                    A family you make
+                  </button>
                   <button type="button" aria-pressed={naming.kind === 'inhouse'} onClick={() => setNaming({ ...naming, kind: 'inhouse' })}>
-                    Your own work
+                    Your own, built once
                   </button>
                   <button
                     type="button"
@@ -570,7 +657,7 @@ function InboxCard({
                 <input
                   autoFocus
                   value={naming.title}
-                  placeholder={naming.kind === 'client' ? 'What it is, e.g. Proa hull fittings' : 'Name the project, e.g. 32 Inch Wood Filled Model'}
+                  placeholder={naming.kind === 'client' ? 'What it is, e.g. Proa hull fittings' : naming.kind === 'family' ? 'Name the family, e.g. Maui' : 'Name the project, e.g. 32 Inch Wood Filled Model'}
                   aria-label="New project name"
                   onChange={(e) => setNaming({ ...naming, title: e.target.value })}
                 />
@@ -593,7 +680,9 @@ function InboxCard({
                 <div className="hint" style={{ marginTop: 0 }}>
                   {naming.kind === 'client'
                     ? 'Goes on the board at Intake with an unpriced draft quote — it still needs quoting before it moves on.'
-                    : 'Your own work: no quote, ready for plates and prints.'}
+                    : naming.kind === 'family'
+                      ? 'One design in every size, color and layout, like Maui.'
+                      : 'Your own work, made once: no quote, its own stages and checklist.'}
                 </div>
                 <div className="btnrow" style={{ marginTop: 0 }}>
                   <button type="submit" className="btn sm primary" disabled={busy || !canCreate}>
@@ -731,7 +820,24 @@ function InboxCard({
         </div>
       )}
 
-      {!decided && inhouse && asked && failed.length < calls.length && (() => {
+      {!decided && byFamily && asked && failed.length < calls.length && (
+        <FamilyPieces
+          row={row}
+          labels={calls.filter((c) => c.call === 'good').map((c) => c.label)}
+          title={job!.title}
+          homeId={home?.id ?? null}
+          products={products}
+          families={families}
+          colors={colors}
+          shopId={ctx.shop.id}
+          busy={busy}
+          onDecide={onDecide}
+          onColorsChanged={onColorsChanged}
+          onLine={onLine}
+        />
+      )}
+
+      {!decided && inhouse && !byFamily && asked && failed.length < calls.length && (() => {
         // The same places the project's Made list sends pieces to.
         const place = placeOf(d)
         const value = !place ? '' : place.kind === 'kept' ? 'kept' : place.kind === 'assembly' ? `asm:${place.assemblyId}` : place.productId ? `shelf:${place.productId}` : 'shelf:new'
@@ -823,6 +929,158 @@ function InboxCard({
         )}
       </div>
     </div>
+  )
+}
+
+/** In-house work by family: which size and layout each good piece is, the
+ *  color of all of them, and where they go. Guesses are offered beside each
+ *  field, never filled in. */
+function FamilyPieces({
+  row,
+  labels,
+  title,
+  homeId,
+  products,
+  families,
+  colors,
+  shopId,
+  busy,
+  onDecide,
+  onColorsChanged,
+  onLine,
+}: {
+  row: InboxRow
+  labels: string[]
+  title: string
+  homeId: string | null
+  products: ProductRow[]
+  families: ProductFamily[]
+  colors: ShopColor[]
+  shopId: string
+  busy: boolean
+  onDecide: (patch: Partial<InboxDecision>) => void
+  onColorsChanged: () => Promise<void>
+  onLine: (label: string, familyId: string, line: { layout: string; scale: string; setOf: number | null }) => Promise<boolean>
+}) {
+  const d = row.decision
+  const lines = d.lines ?? {}
+  const [starting, setStarting] = useState<{ label: string; familyId: string; layout: string; scale: string; setOf: string } | null>(null)
+  const set = (patch: Record<string, string>) => onDecide({ lines: { ...lines, ...patch } })
+  // The family the print was filed under comes first.
+  const ordered = [...families].sort((a, b) => Number(b.id === homeId) - Number(a.id === homeId))
+  const guesses = Object.fromEntries(labels.filter((l) => !lines[l]).flatMap((l) => {
+    const id = guessLine(l, title, products, families)
+    return id ? [[l, id] as const] : []
+  }))
+  const open = (label: string) => {
+    const n = newLineFrom(label, title, null, families)
+    setStarting({ label, familyId: n.familyId ?? homeId ?? families[0]?.id ?? '', layout: n.layout, scale: n.scale, setOf: '' })
+  }
+  const options = (
+    <>
+      {ordered.map((f) => {
+        const mine = products.filter((p) => p.family_id === f.id)
+        return mine.length ? (
+          <optgroup key={f.id} label={f.name}>
+            {mine.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </optgroup>
+        ) : null
+      })}
+      {products.some((p) => !p.family_id) && (
+        <optgroup label="Not in a family">
+          {products.filter((p) => !p.family_id).map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  )
+  const place = placeOf(d)
+  return (
+    <>
+      <div className="fld" style={{ marginTop: 8 }}>
+        <label>Which size and layout</label>
+        <div style={{ display: 'grid', gap: 6 }}>
+          {labels.map((l) => (
+            <div key={l}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                {labels.length > 1 && <span style={{ flex: '1 1 160px', wordBreak: 'break-word' }}>{l}</span>}
+                <select
+                  aria-label={`Size and layout of ${l}`}
+                  value={lines[l] ?? ''}
+                  disabled={busy}
+                  style={{ flex: '2 1 220px', width: 'auto' }}
+                  onChange={(e) => (e.target.value === '__new' ? open(l) : set({ [l]: e.target.value }))}
+                >
+                  <option value="">— not said —</option>
+                  {options}
+                  <option value="__new">+ A new size or layout…</option>
+                </select>
+              </div>
+              {!lines[l] && guesses[l] && (
+                <div className="hint" style={{ marginTop: 2 }}>
+                  Guma’s guess: {products.find((p) => p.id === guesses[l])!.name}.{' '}
+                  <button type="button" className="linkbtn" style={{ display: 'inline', width: 'auto', marginTop: 0 }} disabled={busy} onClick={() => set({ [l]: guesses[l] })}>
+                    use it
+                  </button>
+                </div>
+              )}
+              {starting?.label === l && (
+                <form
+                  className="cnew"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void onLine(l, starting.familyId, { layout: starting.layout, scale: starting.scale, setOf: Number(starting.setOf) || null }).then((ok) => ok && setStarting(null))
+                  }}
+                >
+                  <select aria-label="Family" value={starting.familyId} style={{ width: 'auto' }} onChange={(e) => setStarting({ ...starting, familyId: e.target.value })}>
+                    {ordered.map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                    <option value="">Not in a family</option>
+                  </select>
+                  <LineFields value={starting} onChange={(v) => setStarting({ ...starting, ...v })} />
+                  <button type="submit" className="btn sm primary" disabled={busy || !(starting.layout.trim() || starting.scale.trim())}>Add</button>
+                  <button type="button" className="btn sm" onClick={() => setStarting(null)}>Cancel</button>
+                </form>
+              )}
+            </div>
+          ))}
+          {labels.length > 1 && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {Object.keys(guesses).length > 1 && (
+                <button type="button" className="btn sm" disabled={busy} onClick={() => set(guesses)}>
+                  Use the {Object.keys(guesses).length} guesses
+                </button>
+              )}
+              <select aria-label="All of them are" value="" disabled={busy} style={{ width: 'auto' }} onChange={(e) => e.target.value && set(Object.fromEntries(labels.map((l) => [l, e.target.value])))}>
+                <option value="">All of them are…</option>
+                {options}
+              </select>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="fld" style={{ marginTop: 8 }}>
+        <label>Color</label>
+        <ColorPick shopId={shopId} colors={colors} value={d.colorId ?? null} onPick={(id) => onDecide({ colorId: id })} onChanged={onColorsChanged} label="Color of these pieces" />
+      </div>
+      <div className="fld" style={{ marginTop: 8 }}>
+        <label>The good pieces go</label>
+        <select
+          aria-label="Where the good pieces go"
+          value={place?.kind === 'shelf' || place?.kind === 'kept' ? place.kind : ''}
+          disabled={busy}
+          onChange={(e) => onDecide({ assemblyId: null, place: e.target.value === 'shelf' ? { kind: 'shelf', productId: null } : e.target.value === 'kept' ? { kind: 'kept' } : null })}
+        >
+          <option value="">Wait on In-house, place them later</option>
+          <option value="shelf">On the Shelf, to sell</option>
+          <option value="kept">Keep, not for sale</option>
+        </select>
+      </div>
+    </>
   )
 }
 
