@@ -326,8 +326,8 @@ export default function Pipeline({ ctx, viewSwitch }: { ctx: ShopContext; viewSw
     // page its whole flex/height chain automatically (see that comment
     // block in guma.css) — no manual layout needed here.
     <div className="wrap" style={{ paddingTop: 16, paddingBottom: 20 }}>
-      <div className="section-head">
-        <div>
+      <div className="section-head" style={{ flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 220px' }}>
           <h2>Projects</h2>
           <div style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--txt-3)', marginTop: 3 }}>
             {!jobs ? 'Loading…' : kind === 'inhouse' ? 'What you made, by family · the Shelf is where it sells' : 'Drag a card between columns · click a name to open it'}

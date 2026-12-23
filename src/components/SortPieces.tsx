@@ -121,8 +121,9 @@ function SortCard({
       says: `a new line, ${[n.familyName, n.layout, n.scale].filter(Boolean).join(' · ')}`,
     }
   }
-  const unsaid = pieces.filter((g) => !of(g).to)
-  // A piece that never came off good can be left: its cost counts either way.
+  // A piece that never came off good can be left: its cost counts either way,
+  // and a shelf line should not be made for something never printed.
+  const unsaid = pieces.filter((g) => !of(g).to && g.good > 0)
   const missing = pieces.filter((g) => {
     const a = of(g)
     if (!a.to) return g.good > 0

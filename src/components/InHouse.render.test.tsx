@@ -104,6 +104,20 @@ it('sorts a project only when told, then places its pieces on the Shelf', async 
   expect(p.batches).toMatchObject([{ units_made: 2, unit_cost: 2 }])
 })
 
+it('leaves a piece that only ever failed out of the guesses', async () => {
+  const { data, ctx, print, page } = await shop()
+  const job = await data.createInHouseJob(ctx.shop.id, { title: 'Archipelago' })
+  await print(job, ['Oahu_HANG_1-465k', 'Molokai_HANG_1-465k'])
+  await print(job, ['Whale magnet'], true)
+  const user = await page()
+  await user.click(await screen.findByRole('button', { name: 'Check the list' }))
+  const card = within(await screen.findByTestId(`sort-${job}`))
+  await user.click(card.getByRole('button', { name: 'Use the 2 guesses' }))
+  expect((card.getByLabelText('Where Whale magnet goes') as HTMLSelectElement).value).toBe('')
+  await user.click(card.getByRole('button', { name: 'Save these' }))
+  await waitFor(async () => expect((await data.listFamilies(ctx.shop.id)).map((f) => f.name).sort()).toEqual(['Molokai', 'Oahu']))
+})
+
 it('keeps a one-off build as a project with its stage', async () => {
   const { data, ctx, page } = await shop()
   const job = await data.createInHouseJob(ctx.shop.id, { title: 'RS850' })
